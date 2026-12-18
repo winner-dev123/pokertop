@@ -77,6 +77,12 @@ export class BodyRig {
   readonly len: { upperArm: number; foreArm: number; thigh: number; shin: number };
   /** Per-side lengths (MediaPipe joints aren't perfectly symmetric). */
   readonly sideLen: Record<Side, { upperArm: number; foreArm: number; thigh: number; shin: number }>;
+  /**
+   * Arms sculpted with the hand raised above the elbow (e.g. a hand resting on the cheek) keep that
+   * gesture: on these single-surface characters the hand and fingers are fused to the face or hair, so
+   * swinging the arm down would tear them away.
+   */
+  readonly keepsGesture: Record<Side, boolean>;
 
   private constructor(bones: Record<BoneName, THREE.Object3D>) {
     this.bones = bones;
@@ -100,6 +106,10 @@ export class BodyRig {
     for (const sd of ["Left", "Right"] as Side[]) {
       this.sideLen[sd] = { upperArm: L(`${sd}Arm`, `${sd}ForeArm`), foreArm: L(`${sd}ForeArm`, `${sd}Hand`), thigh: L(`${sd}UpLeg`, `${sd}Leg`), shin: L(`${sd}Leg`, `${sd}Foot`) };
     }
+    this.keepsGesture = {
+      Left: this.rest.LeftHand.y > this.rest.LeftForeArm.y + 0.05,
+      Right: this.rest.RightHand.y > this.rest.RightForeArm.y + 0.05,
+    };
     this.len = {
       upperArm: (L("LeftArm", "LeftForeArm") + L("RightArm", "RightForeArm")) / 2,
       foreArm: (L("LeftForeArm", "LeftHand") + L("RightForeArm", "RightHand")) / 2,
@@ -176,9 +186,10 @@ export class BodyRig {
         const hand = side === "Left" ? targets.handL : targets.handR;
         const elbowPole = v2.set(s * 0.7, -1, -0.45).applyQuaternion(yawQ).clone();
         const sl = this.sideLen[side];
+        const armW = this.keepsGesture[side] ? 0 : targets.arms;
         const elbow = solveTwoBone(shoulder, hand, sl.upperArm, sl.foreArm, elbowPole, new THREE.Vector3());
-        this.setLocal(`${side}Arm`, `${side}Shoulder`, this.aim(`${side}Arm`, `${side}Shoulder`, `${side}ForeArm`, elbow, targets.arms, q1));
-        this.setLocal(`${side}ForeArm`, `${side}Arm`, this.aim(`${side}ForeArm`, `${side}Arm`, `${side}Hand`, hand, targets.arms, q1));
+        this.setLocal(`${side}Arm`, `${side}Shoulder`, this.aim(`${side}Arm`, `${side}Shoulder`, `${side}ForeArm`, elbow, armW, q1));
+        this.setLocal(`${side}ForeArm`, `${side}Arm`, this.aim(`${side}ForeArm`, `${side}Arm`, `${side}Hand`, hand, armW, q1));
         this.setLocal(`${side}Hand`, `${side}ForeArm`, I);
         // Legs.
         const hip = this.rp.Hips.clone().add(v1.copy(this.offset[`${side}UpLeg`]).applyQuaternion(this.rq.Hips));

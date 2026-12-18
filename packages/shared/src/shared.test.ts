@@ -3,7 +3,7 @@ import {
   ANIMATION_FRAME_BYTES, AnimationDecodeError, AnimationState, BLENDSHAPE_COUNT, BLENDSHAPE_INDEX,
   OneEuroFilter, TrackingStatus, addMinor, blendshapesFromNamed, createBlendshapeVector,
   decodeAnimationFrame, encodeAnimationFrame, formatMinor, isSeqNewer, isValidMinorAmount,
-  peekSeq, sanitizeAvatarConfig, stampPlayerSlot,
+  DEFAULT_AVATAR, getAvatarModel, peekSeq, sanitizeAvatarConfig, stampPlayerSlot,
 } from "./index.js";
 
 describe("money", () => {
@@ -118,5 +118,9 @@ describe("sanitizeAvatarConfig", () => {
     expect(c.baseModel).toBeNull();
     expect(sanitizeAvatarConfig({ baseModel: "girli" }).baseModel).toBe("girli");
     expect(sanitizeAvatarConfig({ baseModel: "not-in-catalog" }).baseModel).toBeNull();
+    // Default: a realistic rigged character; an explicit null keeps the procedural avatar.
+    expect(getAvatarModel(DEFAULT_AVATAR.baseModel)?.rigged).toBe(true);
+    expect(sanitizeAvatarConfig({}).baseModel).toBe(DEFAULT_AVATAR.baseModel);
+    expect(sanitizeAvatarConfig({ baseModel: null }).baseModel).toBeNull();
   });
 });

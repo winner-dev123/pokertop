@@ -44,7 +44,9 @@ export interface AvatarConfig {
 
 export const DEFAULT_AVATAR: AvatarConfig = {
   version: 1,
-  baseModel: null,
+  // New players start as a realistic rigged digital human; `null` (the stylized procedural avatar)
+  // stays available as an explicit choice in the studio.
+  baseModel: "everyday-casual",
   skinTone: "#c68e6a",
   eyeColor: "#4a3426",
   hairColor: "#2b1d14",
@@ -85,7 +87,8 @@ export function sanitizeAvatarConfig(input: unknown): AvatarConfig {
   return {
     version: 1,
     // Only catalog ids: a client can't point other players' browsers at arbitrary asset paths.
-    baseModel: typeof i.baseModel === "string" && ASSET_ID.test(i.baseModel) && getAvatarModel(i.baseModel) ? i.baseModel : null,
+    baseModel: i.baseModel === undefined ? d.baseModel
+      : typeof i.baseModel === "string" && ASSET_ID.test(i.baseModel) && getAvatarModel(i.baseModel) ? i.baseModel : null,
     skinTone: color(i.skinTone, d.skinTone),
     eyeColor: color(i.eyeColor, d.eyeColor),
     hairColor: color(i.hairColor, d.hairColor),

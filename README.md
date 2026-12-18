@@ -106,7 +106,7 @@ Set `rigged: true` only for models with a humanoid skeleton (they can then sit a
 
 ### Auto-rig: skeleton + ARKit expressions
 
-The source characters are static meshes, so `rig-avatar` adds what tables and face capture need: a 22-bone humanoid skeleton (Mixamo names) with skin weights, and 43 ARKit-named expression shapes on a separate face mesh (jaw/mouth/lips with a cut lip seam, mouth interior and teeth; eyes, brows, cheeks, nose). It works from 2D landmarks in `tools/asset-pipeline/rigs/<id>.json` (see `rigs/README.md` for how they are made):
+The source characters are static meshes, so `rig-avatar` adds what tables and face capture need: a 22-bone humanoid skeleton (Mixamo names) with skin weights, and 43 ARKit-named expression shapes on a separate face mesh (jaw/mouth/lips with a cut lip seam, mouth interior and teeth; eyes, brows, cheeks, nose). Because each generated character is one fused surface (hands welded to the skirt or cheek), the rig splits it into body / upper-arm / forearm regions, cuts and caps it along their borders so arms can reach the table without dragging fabric, and drapes skirts and gowns over the lap when seated. It works from 2D landmarks in `tools/asset-pipeline/rigs/<id>.json` (see `rigs/README.md` for how they are made):
 
 ```bash
 cd tools/asset-pipeline
@@ -163,7 +163,7 @@ Rules enforced by the API (and covered by tests):
 | Evenbeter session launch | Implemented; signature canonicalization and response shape **unconfirmed** (see `docs/EVENBETER.md`) |
 | 3D client | Lobby, character studio, live play-chip table (Manhattan Penthouse, The Underground, fallback for other arenas): players and bots walk in and sit, real cards/chips/pot/dealer button, 5 camera modes (cinematic follows your seat), quality settings |
 | Face capture | On-device MediaPipe tracking, One Euro smoothing, calibration, phone pairing by QR; expressions and head turns stream to everyone at the table (per-player opt-out; off in standardized-expression rooms). Verified end to end with synthetic frames across two API instances. **Not yet tested with a real camera/phone** |
-| Avatars | 7 realistic characters, auto-rigged with skeleton + 43 ARKit expressions; bots and players without a saved look get one of them. Procedural avatar as fallback |
+| Avatars | 7 realistic characters, auto-rigged with skeleton + 43 ARKit expressions; new players start as Everyday Casual and bots get one of them. The procedural avatar stays selectable in the studio |
 | Poker gameplay in 3D | Play-chip No-Limit Hold'em, server-authoritative: sit with a buy-in, fold/check/call/bet/raise/all-in with sizing presets and a 20 s clock, side pots, showdown, bots in empty chairs, sit out / top up / stand up. Free play chips (25,000 start, hourly refill below 5,000) are separate from the wallet. Real-money play opens the Evenbeter client |
 | Back office | Staff roles (CLI-granted), player search/detail, suspend/reactivate/close, audited idempotent balance adjustments, global audit log, ledger check |
 | Not started | Payments (deposit/withdrawal), KYC, staff two-factor sign-in, tournaments, friends, rankings, chat/voice, notifications |

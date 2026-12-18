@@ -9,9 +9,13 @@
  * Spine1, Spine2, Neck, Head, Left/RightShoulder, Arm, ForeArm, Hand, UpLeg, Leg, Foot, ToeBase), all in
  * an identity-rotation rest pose, so runtime code can aim bones with simple world-space rotations.
  *
- * Skin weights: every vertex is weighted to nearby bones by distance, but only to bones it is
- * connected to across the surface (geodesic distance close to straight-line distance), so a hand
- * resting on a hip doesn't drag the hip along. Lower-body clothing (skirts, gowns) follows the legs.
+ * Skin weights: the surface is split into regions (body, each upper arm, each forearm + hand) by
+ * geodesic Voronoi from seeds classified by distance and surface normals, because generated characters
+ * are one fused shell (hands welded to the skirt, a hand to the cheek). Upper-body vertices are
+ * weighted to nearby bones of their own region by distance; lower-body vertices get structured leg
+ * weights, with loose skirts blending from the hips to the shins so they drape over the lap when
+ * seated. The surface is cut along region borders away from the shoulders and elbows, and the
+ * openings are capped, so an arm reaching for the table leaves the body cleanly.
  *
  * Face: the head's front is split into its own primitive carrying ARKit-named morph targets
  * (blink, squint, wide, brows, jaw, smile, frown, pucker, funnel, cheeks, sneer, …) built from the
@@ -205,7 +209,7 @@ const tips = {
 for (const side of ["Left", "Right"]) {
   Object.assign(tips, {
     [`${side}Shoulder`]: joints[`${side}Arm`].pos, [`${side}Arm`]: joints[`${side}ForeArm`].pos, [`${side}ForeArm`]: joints[`${side}Hand`].pos,
-    [`${side}Hand`]: add(joints[`${side}Hand`].pos, mul(norm(sub(joints[`${side}Hand`].pos, joints[`${side}ForeArm`].pos)), 0.09)),
+    [`${side}Hand`]: add(joints[`${side}Hand`].pos, mul(norm(sub(joints[`${side}Hand`].pos, joints[`${side}ForeArm`].pos)), 0.14)),
     [`${side}UpLeg`]: joints[`${side}Leg`].pos, [`${side}Leg`]: joints[`${side}Foot`].pos, [`${side}Foot`]: joints[`${side}ToeBase`].pos,
   });
 }
@@ -257,31 +261,205 @@ const dG = new Float32Array(N * NB).fill(Infinity);
   }
 }
 // Weights.
-const legBones = boneNames.map((n, i) => (/UpLeg|Leg$|Foot/.test(n) ? i : -1)).filter((i) => i >= 0);
-const armBones = new Set(boneNames.map((n, i) => (/Shoulder|Arm|Hand/.test(n) ? i : -1)).filter((i) => i >= 0));
+//
+// Generated characters are one fused surface: hands are welded to the skirt or hips, a raised hand to
+// the hair, the inner arm to the torso. Pure distance weighting makes everything near a hand follow
+// it, so reaching for the table drags sheets of fabric along. Instead every vertex is first assigned
+// to a region — left arm, right arm or body — by geodesic Voronoi from conservative seeds (inside an
+// arm "tube" vs well away from both arms); each region is weighted only to its own bones, smoothing
+// doesn't cross region borders, and the surface is cut along the borders (except around the
+// shoulders) when the primitives are written, so a lifted hand leaves the skirt cleanly.
+//
+// Below the hips, body vertices get structured leg weights instead of distance weights: skin close to
+// a leg follows it (hip → thigh → knee → shin → foot blends along the leg), while loose fabric further
+// out blends from the hips at the waist to the shin at knee height. Seated, the shin bones translate
+// forward by a thigh length and the hips drop by about the same, so that blend lays wide skirts and
+// gowns across the lap and lets them hang from the knees, instead of rotating a 50 cm gown panel
+// rigidly with the thigh (which would flip its front up through the torso).
+const BODY = 0, ARM_L = 1, ARM_R = 2;
 const hipsY = hips[1];
+const SIDE_NAME = { [ARM_L]: "Left", [ARM_R]: "Right" };
+const limbKind = (name) => (/(Left|Right)Hand$/.test(name) ? "Hand" : /(Left|Right)ForeArm$/.test(name) ? "ForeArm" : /(Left|Right)Arm$/.test(name) ? "Arm" : null);
+const regionOfBone = boneNames.map((n) => (limbKind(n) ? (n.startsWith("Left") ? ARM_L : ARM_R) : BODY));
+const TUBE = { Arm: 0.07, ForeArm: 0.06, Hand: 0.06 }; // arm seeds: vertices this close to the bone
+const BODY_SEED_DIST = 0.2; // body seeds: vertices at least this far from both arms
+const LOW_BODY_SEED_DIST = 0.065; // … or this far, below the waist
+const ISLAND_MAX = 800; // region islands up to this many vertices are merged into their surroundings
+const SHOULDER_R = 0.11; // around each shoulder joint regions blend instead of being cut
+const shoulderJoint = { [ARM_L]: joints.LeftArm.pos, [ARM_R]: joints.RightArm.pos };
+const vdist = (v, p) => Math.hypot(wpos[v * 3] - p[0], wpos[v * 3 + 1] - p[1], wpos[v * 3 + 2] - p[2]);
+/** Near the shoulder joint and closest to the upper arm (a hand raised to the face doesn't count). */
+const nearShoulder = (v, side) => {
+  if (vdist(v, shoulderJoint[side]) >= SHOULDER_R) return false;
+  const nm = SIDE_NAME[side], up = dE[v * NB + boneIdx[`${nm}Arm`]];
+  return up <= dE[v * NB + boneIdx[`${nm}ForeArm`]] && up <= dE[v * NB + boneIdx[`${nm}Hand`]];
+};
+const region = new Int8Array(N).fill(-1);
+{
+  const armDist = (v, side) => { let m = Infinity; for (let b = 0; b < NB; b++) if (regionOfBone[b] === side) m = Math.min(m, dE[v * NB + b]); return m; };
+  const dist = new Float32Array(N).fill(Infinity);
+  const heapV = new Int32Array(deg[N] + N), heapD = new Float32Array(deg[N] + N);
+  let n = 0;
+  const push = (v, d) => { let i = n++; while (i > 0) { const p = (i - 1) >> 1; if (heapD[p] <= d) break; heapV[i] = heapV[p]; heapD[i] = heapD[p]; i = p; } heapV[i] = v; heapD[i] = d; };
+  const pop = () => { const v = heapV[0], d = heapD[0], lv = heapV[--n], ld = heapD[n]; let i = 0;
+    for (;;) { let c = 2 * i + 1; if (c >= n) break; if (c + 1 < n && heapD[c + 1] < heapD[c]) c++; if (heapD[c] >= ld) break; heapV[i] = heapV[c]; heapD[i] = heapD[c]; i = c; }
+    heapV[i] = lv; heapD[i] = ld; return [v, d]; };
+  // Vertex normals (area-weighted) tell an arm's own skin (facing away from the arm bone) from torso or
+  // skirt surface it was fused against (facing towards the bone).
+  const vn = new Float32Array(N * 3);
+  for (let t = 0; t < tris.length; t += 3) {
+    const A = tris[t] * 3, Bv = tris[t + 1] * 3, C = tris[t + 2] * 3;
+    const e1 = [wpos[Bv] - wpos[A], wpos[Bv + 1] - wpos[A + 1], wpos[Bv + 2] - wpos[A + 2]], e2 = [wpos[C] - wpos[A], wpos[C + 1] - wpos[A + 1], wpos[C + 2] - wpos[A + 2]];
+    const fn = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+    for (const q of [A, Bv, C]) for (let c = 0; c < 3; c++) vn[q + c] += fn[c];
+  }
+  /** Cosine between the normal and the direction from bone b's axis to the vertex. */
+  const facing = (v, b) => {
+    const p = [wpos[v * 3], wpos[v * 3 + 1], wpos[v * 3 + 2]], A = joints[boneNames[b]].pos, ab = sub(tips[boneNames[b]], A), ap = sub(p, A);
+    const t = Math.max(0, Math.min(1, (ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / (ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2 || 1)));
+    const r = norm(sub(ap, mul(ab, t))), nv = norm([vn[v * 3], vn[v * 3 + 1], vn[v * 3 + 2]]);
+    return r[0] * nv[0] + r[1] * nv[1] + r[2] * nv[2];
+  };
+  for (let v = 0; v < N; v++) {
+    let near = -1;
+    for (let b = 0; b < NB; b++) if (regionOfBone[b] !== BODY && (near < 0 || dE[v * NB + b] < dE[v * NB + near])) near = b;
+    const d = dE[v * NB + near], k = limbKind(boneNames[near]);
+    if (d <= TUBE[k] && facing(v, near) > 0.2) region[v] = regionOfBone[near];
+    else if (d >= BODY_SEED_DIST || (d < 0.09 && facing(v, near) < -0.2)) region[v] = BODY;
+    else if (wpos[v * 3 + 1] < hipsY + 0.03 && d >= LOW_BODY_SEED_DIST) region[v] = BODY; // below the waist a hand keeps only what is at it
+    if (region[v] >= 0) { dist[v] = 0; push(v, 0); }
+  }
+  while (n) {
+    const [v, d] = pop();
+    if (d > dist[v]) continue;
+    for (let e = deg[v]; e < deg[v + 1]; e++) {
+      const u = adj[e], nd = d + adjLen[e];
+      if (nd < dist[u]) { dist[u] = nd; region[u] = region[v]; push(u, nd); }
+    }
+  }
+  for (let v = 0; v < N; v++) if (region[v] < 0) { // pieces with no seed: nearest region by distance
+    const l = armDist(v, ARM_L), r = armDist(v, ARM_R);
+    region[v] = Math.min(l, r) > 0.1 ? BODY : l < r ? ARM_L : ARM_R;
+  }
+  // Small islands of one region inside another (a scrap of skirt riding on a hand) join their surroundings.
+  for (let pass = 0; pass < 2; pass++) {
+    const comp = new Int32Array(N).fill(-1), comps = [];
+    for (let v0 = 0; v0 < N; v0++) {
+      if (comp[v0] >= 0) continue;
+      const id = comps.length, list = [v0], border = new Map();
+      comp[v0] = id;
+      for (let q = 0; q < list.length; q++) {
+        const v = list[q];
+        for (let e = deg[v]; e < deg[v + 1]; e++) {
+          const u = adj[e];
+          if (region[u] !== region[v0]) { border.set(region[u], (border.get(region[u]) ?? 0) + 1); continue; }
+          if (comp[u] < 0) { comp[u] = id; list.push(u); }
+        }
+      }
+      comps.push({ list, border, reg: region[v0] });
+    }
+    const largest = {};
+    for (const c of comps) if (!largest[c.reg] || c.list.length > largest[c.reg].list.length) largest[c.reg] = c;
+    for (const c of comps) {
+      if (c === largest[c.reg] || c.list.length > ISLAND_MAX || !c.border.size) continue;
+      const to = [...c.border].sort((x, y) => y[1] - x[1])[0][0];
+      for (const v of c.list) region[v] = to;
+    }
+  }
+}
+// Cut labels: body, upper arms (1, 2) and forearm+hand (3, 4). A forearm folded against the upper arm
+// (a hand raised to the face) is cut from it away from the elbow, like an arm fused to the waist.
+const ELBOW_R = 0.09;
+const elbowJoint = { [ARM_L]: joints.LeftForeArm.pos, [ARM_R]: joints.RightForeArm.pos };
+const nearElbow = (v, side) => vdist(v, elbowJoint[side]) < ELBOW_R;
+const cutReg = new Int8Array(N);
+for (let v = 0; v < N; v++) {
+  const side = region[v];
+  if (side === BODY) continue;
+  const nm = SIDE_NAME[side];
+  cutReg[v] = side + (Math.min(dE[v * NB + boneIdx[`${nm}ForeArm`]], dE[v * NB + boneIdx[`${nm}Hand`]]) < dE[v * NB + boneIdx[`${nm}Arm`]] ? 2 : 0);
+}
+const sideOfCut = (l) => (l === BODY ? BODY : ((l - 1) % 2) + 1);
+/** Whether vertex v sits in a joint zone where labels la and lb stay connected (shoulder, elbow). */
+const jointZone = (v, la, lb) => {
+  if (la === lb) return true;
+  if (la === BODY || lb === BODY) return nearShoulder(v, sideOfCut(la === BODY ? lb : la));
+  return sideOfCut(la) === sideOfCut(lb) && nearElbow(v, sideOfCut(la));
+};
+const legBones = boneNames.map((n, i) => (/UpLeg|Leg$|Foot/.test(n) ? i : -1)).filter((i) => i >= 0);
+const smoothstep = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+// Leg chains: hip → knee → ankle → toe, with arc length at each joint.
+const legChain = Object.fromEntries(["Left", "Right"].map((side) => {
+  const pts = [joints[`${side}UpLeg`].pos, joints[`${side}Leg`].pos, joints[`${side}Foot`].pos, joints[`${side}ToeBase`].pos];
+  const at = [0]; for (let i = 1; i < pts.length; i++) at.push(at[i - 1] + Math.hypot(...sub(pts[i], pts[i - 1])));
+  return [side, { pts, at }];
+}));
+/** Closest point on a leg chain: distance and arc length. */
+function onLeg(p, { pts, at }) {
+  let best = { d: Infinity, a: 0 };
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const ab = sub(pts[i + 1], pts[i]), ap = sub(p, pts[i]), l2 = ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2 || 1;
+    const t = Math.max(0, Math.min(1, (ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / l2));
+    const d = Math.hypot(ap[0] - ab[0] * t, ap[1] - ab[1] * t, ap[2] - ab[2] * t);
+    if (d < best.d) best = { d, a: at[i] + (at[i + 1] - at[i]) * t };
+  }
+  return best;
+}
 const W = new Float32Array(N * NB);
 for (let v = 0; v < N; v++) {
+  const reg = region[v], p = [wpos[v * 3], wpos[v * 3 + 1], wpos[v * 3 + 2]];
+  if (reg === BODY && p[1] < hipsY) {
+    // Structured lower-body weights.
+    const sides = ["Left", "Right"].map((side) => ({ side, ...onLeg(p, legChain[side]) }));
+    const sw = sides.map((s) => 1 / (s.d ** 4 + 1e-8)), swSum = sw[0] + sw[1];
+    sides.forEach((s, k) => {
+      const { at } = legChain[s.side], L1 = at[1], L2 = at[2];
+      const h = 1 - smoothstep(0, 0.14, s.a), kn = smoothstep(L1 - 0.06, L1 + 0.06, s.a), ft = smoothstep(L2 - 0.02, L2 + 0.03, s.a);
+      const tau = Math.max(0, Math.min(1, s.a / L1));
+      const far = smoothstep(0.11, 0.2, s.d), f = sw[k] / swSum;
+      const add = (name, w) => { W[v * NB + boneIdx[name]] += f * w; };
+      add("Hips", (1 - far) * h + far * (1 - tau));
+      add(`${s.side}UpLeg`, (1 - far) * (1 - h) * (1 - kn));
+      add(`${s.side}Leg`, (1 - far) * (1 - h) * kn * (1 - ft) + far * tau);
+      add(`${s.side}Foot`, (1 - far) * (1 - h) * kn * ft);
+    });
+    continue;
+  }
+  const allowed = (b) => {
+    const r = regionOfBone[b], name = boneNames[b];
+    if (reg === BODY) {
+      if (r !== BODY) return /Arm$/.test(name) && !/ForeArm/.test(name) && nearShoulder(v, r); // shoulder cap only
+      return !legBones.includes(b);
+    }
+    const lower = cutReg[v] > 2, elbow = nearElbow(v, reg);
+    if (r === reg) return elbow || (limbKind(name) === "Arm") !== lower;
+    return (name === `${SIDE_NAME[reg]}Shoulder` && (!lower || elbow)) || (/Spine2|Neck/.test(name) && nearShoulder(v, reg));
+  };
   const reachable = [];
-  for (let b = 0; b < NB; b++) if (dG[v * NB + b] <= 1.6 * dE[v * NB + b] + 0.04) reachable.push(b);
-  let cand = reachable.length ? reachable : boneNames.map((_, b) => b); // unconnected bits (loose hair, jewellery): nearest bones
-  // Lower-body clothing (skirts, gowns) follows the legs even where no leg is modelled inside.
-  if (wpos[v * 3 + 1] < hipsY && !(seedOf[v] >= 0 && armBones.has(seedOf[v]))) cand = [...new Set([...cand.filter((b) => !armBones.has(b)), ...legBones, boneIdx.Hips])];
+  for (let b = 0; b < NB; b++) if (allowed(b) && dG[v * NB + b] <= 1.6 * dE[v * NB + b] + 0.04) reachable.push(b);
+  let cand = reachable;
+  if (!cand.length) { // unconnected bits (loose hair, jewellery): nearest allowed bones
+    cand = boneNames.map((_, b) => b).filter(allowed);
+  }
   for (const b of cand) { const d = Math.max(dE[v * NB + b], 0.005); W[v * NB + b] = 1 / (d * d * d) ** 2; } // sharp falloff: joints blend only near the joint
 }
-// Smooth over the surface, then keep the 4 strongest influences.
+// Smooth over the surface (within a region; across regions only around the shoulders), then keep the 4 strongest influences.
+const linked = (a, b) => jointZone(a, cutReg[a], cutReg[b]);
 {
   const tmp = new Float32Array(W.length);
   const normalize = (arr) => { for (let v = 0; v < N; v++) { let s = 0; for (let b = 0; b < NB; b++) s += arr[v * NB + b]; if (s > 0) for (let b = 0; b < NB; b++) arr[v * NB + b] /= s; } };
   normalize(W);
   for (let it = 0; it < 3; it++) {
     for (let v = 0; v < N; v++) {
-      const n0 = deg[v + 1] - deg[v];
-      for (let b = 0; b < NB; b++) {
-        let s = W[v * NB + b] * 2;
-        for (let e = deg[v]; e < deg[v + 1]; e++) s += W[adj[e] * NB + b];
-        tmp[v * NB + b] = s / (n0 + 2);
+      let n0 = 2;
+      for (let b = 0; b < NB; b++) tmp[v * NB + b] = W[v * NB + b] * 2;
+      for (let e = deg[v]; e < deg[v + 1]; e++) {
+        const u = adj[e];
+        if (!linked(v, u)) continue;
+        n0++;
+        for (let b = 0; b < NB; b++) tmp[v * NB + b] += W[u * NB + b];
       }
+      for (let b = 0; b < NB; b++) tmp[v * NB + b] /= n0;
     }
     W.set(tmp);
   }
@@ -319,15 +497,147 @@ const buffer = root.listBuffers()[0];
 skin.setInverseBindMatrices(doc.createAccessor("ibm").setType("MAT4").setArray(ibm).setBuffer(buffer));
 
 const faceMorphs = args["no-face"] ? null : buildFaceMorphs({ doc, mesh, prims, F, head, buffer, scene, frontZ: (x, y) => hitsAt(x, y)[0] });
+// Write weights, cutting the surface along arm/body region borders (away from the shoulders): each
+// border triangle stays with the region most of its corners belong to, and its other corners get
+// duplicate vertices weighted like the neighbouring vertex of that region. The openings a cut leaves
+// (where a hand or forearm was fused to the skirt or waist) are capped on both sides with triangles
+// coloured from the rim. In the rest pose duplicates and caps coincide with the original surface, so
+// nothing changes visually; posed, the hand leaves the skirt cleanly.
+/** Ear-clipping triangulation of a simple polygon (2D points); triangles keep the polygon's winding. */
+function earClip(P2) {
+  const cross = (a, b, c) => (P2[b][0] - P2[a][0]) * (P2[c][1] - P2[a][1]) - (P2[b][1] - P2[a][1]) * (P2[c][0] - P2[a][0]);
+  let area = 0;
+  for (let i = 0; i < P2.length; i++) { const j = (i + 1) % P2.length; area += P2[i][0] * P2[j][1] - P2[j][0] * P2[i][1]; }
+  const sgn = area < 0 ? -1 : 1;
+  const inTri = (p, a, b, c) => { const s1 = cross(a, b, p) * sgn, s2 = cross(b, c, p) * sgn, s3 = cross(c, a, p) * sgn; return s1 > 0 && s2 > 0 && s3 > 0; };
+  let ring = P2.map((_, i) => i);
+  const out = [];
+  while (ring.length > 3) {
+    let clipped = false;
+    for (let k = 0; k < ring.length; k++) {
+      const a = ring[(k + ring.length - 1) % ring.length], b = ring[k], c = ring[(k + 1) % ring.length];
+      if (cross(a, b, c) * sgn <= 1e-14) continue;
+      if (ring.some((j) => j !== a && j !== b && j !== c && inTri(j, a, b, c))) continue;
+      out.push([a, b, c]);
+      ring.splice(k, 1);
+      clipped = true;
+      break;
+    }
+    if (!clipped) { for (let k = 1; k + 1 < ring.length; k++) out.push([ring[0], ring[k], ring[k + 1]]); ring = []; }
+  }
+  if (ring.length === 3) out.push(ring);
+  return out;
+}
+let cutTriangles = 0, cutVertices = 0, capTriangles = 0;
 for (const p of [...mesh.listPrimitives(), ...(faceMorphs?.mesh?.listPrimitives() ?? [])]) {
   const P = p.getAttribute("POSITION"), n = P.getCount(), a = P.getArray();
-  const j4 = new Uint8Array(n * 4), w4 = new Float32Array(n * 4);
   // Map each vertex back to its welded id by position (primitives may have been split for the face).
   const key = (i) => `${Math.round(a[i * 3] * 1e5)},${Math.round(a[i * 3 + 1] * 1e5)},${Math.round(a[i * 3 + 2] * 1e5)}`;
-  for (let i = 0; i < n; i++) {
-    const v = welded.get(key(i));
-    if (v === undefined) { j4[i * 4] = boneIdx.Head; w4[i * 4] = 1; continue; } // generated mouth interior / teeth
-    for (let k = 0; k < 4; k++) { j4[i * 4 + k] = J4[v * 4 + k]; w4[i * 4 + k] = W4[v * 4 + k]; }
+  const vid = new Int32Array(n);
+  for (let i = 0; i < n; i++) vid[i] = welded.get(key(i)) ?? -1; // -1: generated mouth interior / teeth
+  const regOf = (i) => (vid[i] < 0 ? BODY : cutReg[vid[i]]);
+  const idx = Array.from(p.getIndices().getArray());
+  /** Added vertices: attribute source (original index), weight source (welded id), region, optional UV source. */
+  const added = [], dupOf = new Map();
+  const srcOf = (i) => (i < n ? i : added[i - n].src);
+  const regAfter = (i) => (i < n ? regOf(i) : added[i - n].reg);
+  const wOf = (i) => (i < n ? vid[i] : added[i - n].w);
+  for (let t = 0; t < idx.length; t += 3) {
+    const r = [regOf(idx[t]), regOf(idx[t + 1]), regOf(idx[t + 2])];
+    if (r[0] === r[1] && r[1] === r[2]) continue;
+    const pairs = [[r[0], r[1]], [r[1], r[2]], [r[0], r[2]]].filter(([x, y]) => x !== y);
+    if (pairs.every(([x, y]) => [0, 1, 2].some((k) => vid[idx[t + k]] >= 0 && jointZone(vid[idx[t + k]], x, y)))) continue;
+    const m = r[0] === r[1] || r[0] === r[2] ? r[0] : r[1] === r[2] ? r[1] : BODY;
+    cutTriangles++;
+    for (let k = 0; k < 3; k++) {
+      if (r[k] === m) continue;
+      const i = idx[t + k], dk = i * 8 + m;
+      let ni = dupOf.get(dk);
+      if (ni === undefined) {
+        let src = -1, bd = Infinity;
+        if (vid[i] >= 0) for (let e = deg[vid[i]]; e < deg[vid[i] + 1]; e++) if (cutReg[adj[e]] === m && adjLen[e] < bd) { bd = adjLen[e]; src = adj[e]; }
+        if (src < 0) src = vid[idx[t + r.indexOf(m)]];
+        ni = n + added.length;
+        added.push({ src: i, w: src, reg: m });
+        dupOf.set(dk, ni);
+      }
+      idx[t + k] = ni;
+    }
+  }
+  cutVertices += added.length;
+  if (added.length) {
+    // Cap the openings: boundary edges between vertices on the cut, chained into loops.
+    const onCut = new Set();
+    for (const d of added) if (vid[d.src] >= 0) onCut.add(vid[d.src]);
+    const tid = (i) => (vid[srcOf(i)] < 0 ? -1 : vid[srcOf(i)] * 8 + regAfter(i));
+    const count = new Map(), next = new Map(), idxOfTid = new Map();
+    for (let t = 0; t < idx.length; t += 3) for (let e = 0; e < 3; e++) {
+      const ia = idx[t + e], ib = idx[t + ((e + 1) % 3)], ta = tid(ia), tb = tid(ib);
+      if (ta < 0 || tb < 0 || !onCut.has(ta >> 3) || !onCut.has(tb >> 3)) continue;
+      const k = ta < tb ? `${ta},${tb}` : `${tb},${ta}`;
+      count.set(k, (count.get(k) ?? 0) + 1);
+    }
+    for (let t = 0; t < idx.length; t += 3) for (let e = 0; e < 3; e++) {
+      const ia = idx[t + e], ib = idx[t + ((e + 1) % 3)], ta = tid(ia), tb = tid(ib);
+      if (ta < 0 || tb < 0) continue;
+      const k = ta < tb ? `${ta},${tb}` : `${tb},${ta}`;
+      if (count.get(k) === 1 && !next.has(ta)) { next.set(ta, { to: tb, i: ia }); idxOfTid.set(ta, ia); idxOfTid.set(tb, ib); }
+    }
+    const used = new Set(), incoming = new Set([...next.values()].map((e) => e.to));
+    const starts = [...[...next.keys()].filter((k) => !incoming.has(k)), ...next.keys()]; // open chains (cut stops at a shoulder) from their heads
+    for (const start of starts) {
+      if (used.has(start)) continue;
+      const loop = [];
+      let cur = start, closed = false;
+      while (loop.length < 4000) {
+        const e = next.get(cur);
+        if (!e || used.has(cur)) break;
+        used.add(cur);
+        loop.push(e.i);
+        cur = e.to;
+        if (cur === start) { closed = true; break; }
+      }
+      if (!closed && idxOfTid.has(cur) && !used.has(cur)) loop.push(idxOfTid.get(cur));
+      if (loop.length < 3 || (!closed && loop.length < 6)) continue; // an open chain is closed across its ends
+      loop.reverse(); // caps face the opposite way to the boundary's own triangles
+      const pts = loop.map((i) => P.getElement(srcOf(i), [0, 0, 0]));
+      const nrm = [0, 0, 0], c = [0, 0, 0];
+      pts.forEach((q, k) => { const r2 = pts[(k + 1) % pts.length];
+        nrm[0] += (q[1] - r2[1]) * (q[2] + r2[2]); nrm[1] += (q[2] - r2[2]) * (q[0] + r2[0]); nrm[2] += (q[0] - r2[0]) * (q[1] + r2[1]);
+        for (let j = 0; j < 3; j++) c[j] += q[j] / pts.length; });
+      const nz = norm(nrm), ref = Math.abs(nz[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+      const u = norm([nz[1] * ref[2] - nz[2] * ref[1], nz[2] * ref[0] - nz[0] * ref[2], nz[0] * ref[1] - nz[1] * ref[0]]);
+      const w = [nz[1] * u[2] - nz[2] * u[1], nz[2] * u[0] - nz[0] * u[2], nz[0] * u[1] - nz[1] * u[0]];
+      const P2 = pts.map((q) => { const d = sub(q, c); return [d[0] * u[0] + d[1] * u[1] + d[2] * u[2], d[0] * w[0] + d[1] * w[1] + d[2] * w[2]]; });
+      for (const tri of earClip(P2)) {
+        const uvFrom = srcOf(loop[tri[0]]);
+        for (const k of tri) {
+          const i = loop[k];
+          idx.push(n + added.length);
+          added.push({ src: srcOf(i), w: wOf(i), reg: regAfter(i), uvFrom });
+        }
+        capTriangles++;
+      }
+    }
+  }
+  const total = n + added.length;
+  const j4 = new Uint8Array(total * 4), w4 = new Float32Array(total * 4);
+  const setW = (dst, v) => {
+    if (v < 0) { j4[dst * 4] = boneIdx.Head; w4[dst * 4] = 1; return; }
+    for (let k = 0; k < 4; k++) { j4[dst * 4 + k] = J4[v * 4 + k]; w4[dst * 4 + k] = W4[v * 4 + k]; }
+  };
+  for (let i = 0; i < n; i++) setW(i, vid[i]);
+  added.forEach((d, k) => setW(n + k, d.w));
+  if (added.length) {
+    const grow = (acc, uv) => {
+      const old = acc.getArray(), size = acc.getElementSize(), arr = new old.constructor(total * size);
+      arr.set(old);
+      added.forEach((d, k) => { const from = uv && d.uvFrom !== undefined ? d.uvFrom : d.src; for (let c = 0; c < size; c++) arr[(n + k) * size + c] = old[from * size + c]; });
+      return acc.clone().setArray(arr);
+    };
+    for (const sem of p.listSemantics()) p.setAttribute(sem, grow(p.getAttribute(sem), sem.startsWith("TEXCOORD")));
+    for (const target of p.listTargets()) for (const sem of target.listSemantics()) target.setAttribute(sem, grow(target.getAttribute(sem), false));
+    p.setIndices(p.getIndices().clone().setArray(total > 65535 ? new Uint32Array(idx) : new Uint16Array(idx)));
   }
   p.setAttribute("JOINTS_0", doc.createAccessor().setType("VEC4").setArray(j4).setBuffer(buffer));
   p.setAttribute("WEIGHTS_0", doc.createAccessor().setType("VEC4").setArray(w4).setBuffer(buffer));
@@ -343,4 +653,4 @@ if (args["debug-weights"]) {
 
 await doc.transform(prune(), meshopt({ encoder: MeshoptEncoder, level: "medium", quantizeTexcoord: 14, quantizeNormal: 10 }));
 await io.write(args.out, doc);
-console.log(JSON.stringify({ out: args.out, joints: Object.keys(joints).length, vertices: V, welded: N, morphs: faceMorphs?.names.length ?? 0, seamTriangles: faceMorphs?.seamTriangles ?? 0, faceVertices: faceMorphs?.vertices ?? 0, bytes: statSync(args.out).size }));
+console.log(JSON.stringify({ out: args.out, joints: Object.keys(joints).length, vertices: V, welded: N, morphs: faceMorphs?.names.length ?? 0, cutTriangles, cutVertices, capTriangles, seamTriangles: faceMorphs?.seamTriangles ?? 0, faceVertices: faceMorphs?.vertices ?? 0, bytes: statSync(args.out).size }));
