@@ -10,12 +10,14 @@
  * an identity-rotation rest pose, so runtime code can aim bones with simple world-space rotations.
  *
  * Skin weights: the surface is split into regions (body, each upper arm, each forearm + hand) by
- * geodesic Voronoi from seeds classified by distance and surface normals, because generated characters
- * are one fused shell (hands welded to the skirt, a hand to the cheek). Upper-body vertices are
+ * geodesic Voronoi from seeds classified by distance and surface normals (chest skin inside the
+ * shoulder joints is always torso), because generated and scanned characters are one fused shell
+ * (hands welded to the skirt or thigh, a hand to the cheek, an inner arm to the torso). Upper-body vertices are
  * weighted to nearby bones of their own region by distance; lower-body vertices get structured leg
  * weights, with loose skirts blending from the hips to the shins so they drape over the lap when
  * seated. The surface is cut along region borders away from the shoulders and elbows, and the
- * openings are capped, so an arm reaching for the table leaves the body cleanly.
+ * openings are capped (coloured from the surface a few vertices in from the crease, which textures
+ * often paint dark), so an arm reaching for the table leaves the body cleanly.
  *
  * Face: the head's front is split into its own primitive carrying ARKit-named morph targets
  * (blink, squint, wide, brows, jaw, smile, frown, pucker, funnel, cheeks, sneer, …) built from the
@@ -209,7 +211,7 @@ const tips = {
 for (const side of ["Left", "Right"]) {
   Object.assign(tips, {
     [`${side}Shoulder`]: joints[`${side}Arm`].pos, [`${side}Arm`]: joints[`${side}ForeArm`].pos, [`${side}ForeArm`]: joints[`${side}Hand`].pos,
-    [`${side}Hand`]: add(joints[`${side}Hand`].pos, mul(norm(sub(joints[`${side}Hand`].pos, joints[`${side}ForeArm`].pos)), 0.14)),
+    [`${side}Hand`]: add(joints[`${side}Hand`].pos, mul(norm(sub(joints[`${side}Hand`].pos, joints[`${side}ForeArm`].pos)), 0.16)),
     [`${side}UpLeg`]: joints[`${side}Leg`].pos, [`${side}Leg`]: joints[`${side}Foot`].pos, [`${side}Foot`]: joints[`${side}ToeBase`].pos,
   });
 }
@@ -285,6 +287,7 @@ const TUBE = { Arm: 0.07, ForeArm: 0.06, Hand: 0.06 }; // arm seeds: vertices th
 const BODY_SEED_DIST = 0.2; // body seeds: vertices at least this far from both arms
 const LOW_BODY_SEED_DIST = 0.065; // … or this far, below the waist
 const ISLAND_MAX = 800; // region islands up to this many vertices are merged into their surroundings
+const CHEST_INSET = 0.06; // upper-body vertices this far inside a shoulder joint are torso, not arm
 const SHOULDER_R = 0.11; // around each shoulder joint regions blend instead of being cut
 const shoulderJoint = { [ARM_L]: joints.LeftArm.pos, [ARM_R]: joints.RightArm.pos };
 const vdist = (v, p) => Math.hypot(wpos[v * 3] - p[0], wpos[v * 3 + 1] - p[1], wpos[v * 3 + 2] - p[2]);
@@ -320,11 +323,18 @@ const region = new Int8Array(N).fill(-1);
     const r = norm(sub(ap, mul(ab, t))), nv = norm([vn[v * 3], vn[v * 3 + 1], vn[v * 3 + 2]]);
     return r[0] * nv[0] + r[1] * nv[1] + r[2] * nv[2];
   };
+  // Chest skin inside the shoulder joint is close to the upper-arm bone and faces away from it, like
+  // arm skin, but it belongs to the torso: reaching forward would otherwise tear the shirt front.
+  const onChest = (v, side) => {
+    const J = shoulderJoint[side];
+    return Math.abs(wpos[v * 3]) < Math.abs(J[0]) - CHEST_INSET && wpos[v * 3 + 1] > J[1] - 0.3;
+  };
   for (let v = 0; v < N; v++) {
     let near = -1;
     for (let b = 0; b < NB; b++) if (regionOfBone[b] !== BODY && (near < 0 || dE[v * NB + b] < dE[v * NB + near])) near = b;
     const d = dE[v * NB + near], k = limbKind(boneNames[near]);
-    if (d <= TUBE[k] && facing(v, near) > 0.2) region[v] = regionOfBone[near];
+    if (k === "Arm" && onChest(v, regionOfBone[near])) region[v] = BODY;
+    else if (d <= TUBE[k] && facing(v, near) > 0.2) region[v] = regionOfBone[near];
     else if (d >= BODY_SEED_DIST || (d < 0.09 && facing(v, near) < -0.2)) region[v] = BODY;
     else if (wpos[v * 3 + 1] < hipsY + 0.03 && d >= LOW_BODY_SEED_DIST) region[v] = BODY; // below the waist a hand keeps only what is at it
     if (region[v] >= 0) { dist[v] = 0; push(v, 0); }
@@ -570,6 +580,29 @@ for (const p of [...mesh.listPrimitives(), ...(faceMorphs?.mesh?.listPrimitives(
     const onCut = new Set();
     for (const d of added) if (vid[d.src] >= 0) onCut.add(vid[d.src]);
     const tid = (i) => (vid[srcOf(i)] < 0 ? -1 : vid[srcOf(i)] * 8 + regAfter(i));
+    // Caps take their colour from a few vertices inside the surface, not from the rim: where a hand
+    // touched the body, AI textures paint a dark contact shadow right at the crease.
+    const localOf = new Map();
+    for (let i = 0; i < n; i++) if (vid[i] >= 0 && !localOf.has(vid[i])) localOf.set(vid[i], i);
+    const inwardUv = (i) => {
+      const w0 = vid[srcOf(i)], label = regAfter(i);
+      if (w0 < 0) return srcOf(i);
+      let cur = w0;
+      const seen = new Set([w0]);
+      for (let step = 0; step < 6; step++) {
+        let best = -1, bestD = -1;
+        for (let e = deg[cur]; e < deg[cur + 1]; e++) {
+          const u = adj[e];
+          if (cutReg[u] !== label || seen.has(u) || onCut.has(u)) continue;
+          const d = vdist(u, [wpos[w0 * 3], wpos[w0 * 3 + 1], wpos[w0 * 3 + 2]]);
+          if (d > bestD) { bestD = d; best = u; }
+        }
+        if (best < 0) break;
+        seen.add(best);
+        cur = best;
+      }
+      return localOf.get(cur) ?? srcOf(i);
+    };
     const count = new Map(), next = new Map(), idxOfTid = new Map();
     for (let t = 0; t < idx.length; t += 3) for (let e = 0; e < 3; e++) {
       const ia = idx[t + e], ib = idx[t + ((e + 1) % 3)], ta = tid(ia), tb = tid(ib);
@@ -610,7 +643,7 @@ for (const p of [...mesh.listPrimitives(), ...(faceMorphs?.mesh?.listPrimitives(
       const w = [nz[1] * u[2] - nz[2] * u[1], nz[2] * u[0] - nz[0] * u[2], nz[0] * u[1] - nz[1] * u[0]];
       const P2 = pts.map((q) => { const d = sub(q, c); return [d[0] * u[0] + d[1] * u[1] + d[2] * u[2], d[0] * w[0] + d[1] * w[1] + d[2] * w[2]]; });
       for (const tri of earClip(P2)) {
-        const uvFrom = srcOf(loop[tri[0]]);
+        const uvFrom = inwardUv(loop[tri[0]]);
         for (const k of tri) {
           const i = loop[k];
           idx.push(n + added.length);

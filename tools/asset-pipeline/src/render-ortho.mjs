@@ -9,12 +9,14 @@ await MeshoptDecoder.ready;
 const io = new NodeIO().registerExtensions([EXTMeshoptCompression, KHRMeshQuantization, EXTTextureWebP]).registerDependencies({ "meshopt.decoder": MeshoptDecoder });
 const [glb, out] = process.argv.slice(2);
 const doc = await io.read(glb);
-const mat = doc.getRoot().listMaterials()[0];
+const mats = doc.getRoot().listMaterials();
 const FACE = process.env.FACE?.split(',').map(Number);
 const TS = FACE ? 4096 : 1024;
 const PX = FACE ? 1600 : 400; // px per metre
 const X0 = FACE ? FACE[0] - 0.13 : -0.6, X1 = FACE ? FACE[0] + 0.13 : 0.6, Y0 = FACE ? FACE[1] - 0.13 : 0, Y1 = FACE ? FACE[1] + 0.13 : 1.8, Z0 = -0.6, Z1 = 0.6;
-const { data: tex, info: ti } = await sharp(mat.getBaseColorTexture().getImage()).removeAlpha().resize(TS, TS).raw().toBuffer({ resolveWithObject: true });
+// One texture per material (characters may have several: body, hair, accessories).
+const texOf = new Map();
+for (const m of mats) { const t = m.getBaseColorTexture(); if (t) texOf.set(m, await sharp(t.getImage()).removeAlpha().resize(TS, TS).raw().toBuffer()); }
 const W = Math.round((X1 - X0) * PX), H = Math.round((Y1 - Y0) * PX), WS = Math.round((Z1 - Z0) * PX);
 const tris = [];
 const MORPHS = (process.env.MORPH ?? "").split(",").filter(Boolean).map((m) => m.split(":"));
@@ -24,13 +26,13 @@ for (const node of doc.getRoot().listNodes()) { const mesh = node.getMesh(); if 
   const tis = MORPHS.map(([n, w]) => [(mesh.getExtras().targetNames ?? []).indexOf(n), +w]).filter(([i]) => i >= 0);
   for (const p of mesh.listPrimitives()) { const P = p.getAttribute("POSITION"), U = p.getAttribute("TEXCOORD_0"), idx = p.getIndices().getArray(); const v = [0,0,0], u = [0,0];
     const wp = [], uv = []; const Ds = tis.map(([i, w]) => [p.listTargets()[i].getAttribute("POSITION"), w]); const dd = [0,0,0];
-    const solid = !U; const col = p.getMaterial()?.getBaseColorFactor();
+    const ptex = texOf.get(p.getMaterial()); const solid = !U || !ptex; const col = p.getMaterial()?.getBaseColorFactor() ?? [0.7, 0.7, 0.7, 1];
     for (let i = 0; i < P.getCount(); i++) { P.getElement(i, v); for (const [D, w] of Ds) { D.getElement(i, dd); for (let c = 0; c < 3; c++) v[c] += dd[c] * w; } wp.push([m[0]*v[0]+m[4]*v[1]+m[8]*v[2]+m[12], m[1]*v[0]+m[5]*v[1]+m[9]*v[2]+m[13], m[2]*v[0]+m[6]*v[1]+m[10]*v[2]+m[14]]); if (U) U.getElement(i, u); uv.push(solid ? [-1 - col[0], col[1], col[2]] : [u[0], u[1]]); }
-    for (let k = 0; k < idx.length; k += 3) tris.push([wp[idx[k]], wp[idx[k+1]], wp[idx[k+2]], uv[idx[k]], uv[idx[k+1]], uv[idx[k+2]]]);
+    for (let k = 0; k < idx.length; k += 3) tris.push([wp[idx[k]], wp[idx[k+1]], wp[idx[k+2]], uv[idx[k]], uv[idx[k+1]], uv[idx[k+2]], ptex]);
   } }
 function render(view) { // view: 'front' (x,y; depth +z towards viewer) or 'side' (z,y; viewer at +x looking -x, image right = -z... use image x = z)
   const w = view === "front" ? W : WS; const img = Buffer.alloc(w * H * 3, 25), zb = new Float32Array(w * H).fill(-Infinity);
-  for (const [a, b, c, ua, ub, uc] of tris) {
+  for (const [a, b, c, ua, ub, uc, tex] of tris) {
     const proj = (q) => view === "front" ? [(q[0] - X0) * PX, (Y1 - q[1]) * PX, q[2]] : [(q[2] - Z0) * PX, (Y1 - q[1]) * PX, q[0]];
     const A = proj(a), B = proj(b), C = proj(c);
     const n = [(b[1]-a[1])*(c[2]-a[2])-(b[2]-a[2])*(c[1]-a[1]), (b[2]-a[2])*(c[0]-a[0])-(b[0]-a[0])*(c[2]-a[2]), (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])];

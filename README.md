@@ -102,11 +102,23 @@ pnpm --filter @pokertop/asset-pipeline avatar -- --in path/to/model.fbx --out ap
 
 **A badly painted eye.** If one eye came out wrong (Everyday Casual's screen-right eye had a grey ring iris), `--mirror-eye +x` (or `-x`) in `smooth-skin` replaces that eye with a mirror image of the other one; `--mirror-radius` sets how far around the eye is replaced (in eye radii). Models sculpted with closed eyes and open eyes only painted on show a dark crease under each eye; the converter's `--smooth-eyes` takes both eye centres (output metres, e.g. `-0.021,1.564,0.094;0.039,1.564,0.092` for Everyday Casual) and smooths that crease out of the geometry. Near those eyes, `--fix-slivers` also colours repaired triangles from their mesh neighbours and repaints small grey/dark flakes. Write the option with `=` (`"--smooth-eyes=..."`): a value starting with `-` is otherwise read as an option.
 
+**Scans and multi-material models.** Photoscanned people and GLB characters with several materials (separate skin, clothes, hair, accessories) go through `mesh-to-avatar-glb` instead. It keeps one primitive per material, bakes node transforms, scales the figure to `--height` with feet on the floor, reduces it to a triangle budget with a tight error bound (so faces survive) and writes WebP textures. A GLB brings its own textures; an FBX needs a small JSON naming the maps per material (`"*"` matches any material):
+
+```bash
+cd tools/asset-pipeline
+node --max-old-space-size=12288 src/mesh-to-avatar-glb.mjs --in model.glb --out my-id-src.glb
+node --max-old-space-size=12288 src/mesh-to-avatar-glb.mjs --in scan.fbx --maps maps.json --height 1.78 --out my-id-src.glb
+# maps.json: { "Body_LOD0": { "baseColor": "Color_8K.jpg", "normal": "Normal_8K.jpg", "roughness": "Roughness_8K.jpg",
+#              "dropMasks": ["Mask-Bag_8K.jpg"] } }
+```
+
+`dropMasks` removes a scanned prop (a carried bag) by its mask texture and caps the hole it leaves; `skip: true` drops a whole material and `--exclude <regex>` drops meshes by name. The output is unrigged — add landmarks and run `rig-avatar` on it (below). Scans keep their real height (`--height`); generated characters are 1.70 m including hair.
+
 Set `rigged: true` only for models with a humanoid skeleton (they can then sit at tables and turn their heads), and `faceTracking: true` only if the mesh has ARKit-named blendshapes. Unrigged models show in the Studio and lobby; at tables the player appears with their custom avatar instead.
 
 ### Auto-rig: skeleton + ARKit expressions
 
-The source characters are static meshes, so `rig-avatar` adds what tables and face capture need: a 22-bone humanoid skeleton (Mixamo names) with skin weights, and 43 ARKit-named expression shapes on a separate face mesh (jaw/mouth/lips with a cut lip seam, mouth interior and teeth; eyes, brows, cheeks, nose). Because each generated character is one fused surface (hands welded to the skirt or cheek), the rig splits it into body / upper-arm / forearm regions, cuts and caps it along their borders so arms can reach the table without dragging fabric, and drapes skirts and gowns over the lap when seated. It works from 2D landmarks in `tools/asset-pipeline/rigs/<id>.json` (see `rigs/README.md` for how they are made):
+The source characters are static meshes, so `rig-avatar` adds what tables and face capture need: a 22-bone humanoid skeleton (Mixamo names) with skin weights, and 43 ARKit-named expression shapes on a separate face mesh (jaw/mouth/lips with a cut lip seam, mouth interior and teeth; eyes, brows, cheeks, nose). Because each character is one fused surface (hands welded to the skirt, thigh or cheek), the rig splits it into body / upper-arm / forearm regions, cuts and caps it along their borders so arms can reach the table without dragging fabric, and drapes skirts and gowns over the lap when seated. It works from 2D landmarks in `tools/asset-pipeline/rigs/<id>.json` (see `rigs/README.md` for how they are made):
 
 ```bash
 cd tools/asset-pipeline
@@ -163,7 +175,7 @@ Rules enforced by the API (and covered by tests):
 | Evenbeter session launch | Implemented; signature canonicalization and response shape **unconfirmed** (see `docs/EVENBETER.md`) |
 | 3D client | Lobby, character studio, live play-chip table (Manhattan Penthouse, The Underground, fallback for other arenas): players and bots walk in and sit, real cards/chips/pot/dealer button, 5 camera modes (cinematic follows your seat), quality settings |
 | Face capture | On-device MediaPipe tracking, One Euro smoothing, calibration, phone pairing by QR; expressions and head turns stream to everyone at the table (per-player opt-out; off in standardized-expression rooms). Verified end to end with synthetic frames across two API instances. **Not yet tested with a real camera/phone** |
-| Avatars | 7 realistic characters, auto-rigged with skeleton + 43 ARKit expressions; new players start as Everyday Casual and bots get one of them. The procedural avatar stays selectable in the studio |
+| Avatars | 12 characters (photoscanned and generated), auto-rigged with skeleton + 43 ARKit expressions; new players start as Everyday Casual and bots get one of them. The procedural avatar stays selectable in the studio |
 | Poker gameplay in 3D | Play-chip No-Limit Hold'em, server-authoritative: sit with a buy-in, fold/check/call/bet/raise/all-in with sizing presets and a 20 s clock, side pots, showdown, bots in empty chairs, sit out / top up / stand up. Free play chips (25,000 start, hourly refill below 5,000) are separate from the wallet. Real-money play opens the Evenbeter client |
 | Back office | Staff roles (CLI-granted), player search/detail, suspend/reactivate/close, audited idempotent balance adjustments, global audit log, ledger check |
 | Not started | Payments (deposit/withdrawal), KYC, staff two-factor sign-in, tournaments, friends, rankings, chat/voice, notifications |
