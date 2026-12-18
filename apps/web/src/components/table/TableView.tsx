@@ -13,6 +13,7 @@ import { standInAvatar } from "@/lib/avatar/presets";
 import type { Card } from "@/lib/cards/deck";
 import { localDriver } from "@/lib/face/localTracking";
 import { remoteDriver } from "@/lib/realtime/hub";
+import { REALTIME_ENABLED } from "@/lib/config";
 import { useRoomMembership } from "@/lib/realtime/useRealtime";
 import { useRoom } from "@/lib/stores/room";
 import { useSession } from "@/lib/stores/session";
@@ -63,7 +64,7 @@ export function TableView({ roomId }: { roomId: string }) {
   const reducedMotion = useReducedMotion();
 
   const room = rooms.data?.find((r) => r.id === roomId);
-  const online = !!room && !!token && !preview;
+  const online = REALTIME_ENABLED && !!room && !!token && !preview;
   useRoomMembership(online ? roomId : null);
 
   const roster = useRoom((s) => s.roster);

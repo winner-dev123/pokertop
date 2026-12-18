@@ -14,6 +14,7 @@ import { isExclusionActive } from "@/lib/responsibleGaming";
 import type { ConnectionState } from "@/lib/realtime/RealtimeClient";
 import { useSession } from "@/lib/stores/session";
 import { CAMERA_MODES, type CameraMode } from "@/lib/table/camera";
+import { REALTIME_ENABLED } from "@/lib/config";
 import { PairingModal } from "./PairingModal";
 
 const SUIT_GLYPH = { s: "♠", h: "♥", d: "♦", c: "♣" } as const;
@@ -185,7 +186,7 @@ export function TableHud(p: TableHudProps) {
             <section className="flex flex-col gap-3">
               <SectionTitle>{t("tracking.status")}</SectionTitle>
               <TrackingControls showSharing={p.online} sharingAllowed={p.sharingAllowed} />
-              <Button variant="secondary" disabled={!token} onClick={() => setPairOpen(true)}>{t("table.mobileCamera")}</Button>
+              <Button variant="secondary" disabled={!token || !REALTIME_ENABLED} onClick={() => setPairOpen(true)}>{t("table.mobileCamera")}</Button>
             </section>
             <section className="flex flex-col gap-2">
               <SectionTitle>{t("table.chat")}</SectionTitle>

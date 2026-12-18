@@ -1,7 +1,7 @@
 "use client";
 import { type AnimationFrame } from "@pokertop/shared";
 import { AvatarDriver } from "../avatar/driver";
-import { realtimeUrl } from "../config";
+import { REALTIME_ENABLED, realtimeUrl } from "../config";
 import { isLocalCameraOn, localDriver, onLocalFace } from "../face/localTracking";
 import { initialRoomState, useRoom } from "../stores/room";
 import { useSettings } from "../stores/settings";
@@ -96,6 +96,7 @@ function teardown(): void {
  * phone frames keep driving your avatar while you navigate). Returns a release fn.
  */
 export function acquireRealtime(token: string): () => void {
+  if (!REALTIME_ENABLED) return () => undefined;
   if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
   if (client && clientToken !== token) teardown();
   if (!client) {
