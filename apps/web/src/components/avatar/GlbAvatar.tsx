@@ -5,7 +5,9 @@ import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { clone as cloneSkinned } from "three/examples/jsm/utils/SkeletonUtils.js";
 import type { AvatarAnimator } from "@/lib/avatar/animator";
-import { BodyRig, ENTRANCE, createBodyTargets, seatingPose } from "@/lib/avatar/bodyRig";
+import { BodyRig, CHAIR_PUSHBACK, ENTRANCE, createBodyTargets, seatingPose } from "@/lib/avatar/bodyRig";
+import { type PostureCues, PostureDirector, type SeatMotion } from "@/lib/avatar/posture";
+import { seededRng } from "@/lib/rng";
 import { buildMorphMap } from "@/lib/avatar/morphNames";
 
 interface MorphBinding {
@@ -41,8 +43,16 @@ function findBone(root: THREE.Object3D, patterns: RegExp[]): THREE.Object3D | nu
  * sit down and rest their hands on the table; the tracked head rotation drives neck + head.
  * Other rigs only receive the head rotation on their head/neck bones.
  */
-export function GlbAvatar({ url, animator, hideHead = false, pose = "standing", entrance = false }: {
+export function GlbAvatar({ url, animator, hideHead = false, pose = "standing", entrance = false, seed = "", cues = null, motion, crossLegs = true }: {
   url: string; animator: AvatarAnimator; hideHead?: boolean; pose?: "standing" | "seated"; entrance?: boolean;
+  /** Seeds the posture director so players don't change pose in sync. */
+  seed?: string;
+  /** Game state steering seated body language (turn, wins) — see PostureDirector. */
+  cues?: PostureCues | null;
+  /** Chair shared with this seat: pushed back when the player stands up. */
+  motion?: SeatMotion;
+  /** False for wide gowns: legs stay uncrossed. */
+  crossLegs?: boolean;
 }) {
   const gltf = useGLTF(url);
   const scene = useMemo(() => cloneSkinned(gltf.scene), [gltf.scene]);
@@ -82,6 +92,10 @@ export function GlbAvatar({ url, animator, hideHead = false, pose = "standing", 
     return { morphs, bones, body, materials };
   }, [scene, hideHead, maxAnisotropy]);
   const targets = useMemo(() => createBodyTargets(), []);
+  const director = useMemo(() => new PostureDirector(seededRng(`posture:${seed}`), crossLegs), [seed, crossLegs]);
+  const cuesRef = useRef(cues);
+  useEffect(() => { cuesRef.current = cues; }, [cues]);
+  useEffect(() => () => { if (motion) motion.chairBack = 0; }, [motion]);
   // Seconds since this avatar appeared at its seat (drives the walk-in / sit-down entrance).
   const clock = useRef(entrance ? 0 : ENTRANCE.armsEnd);
   const opacity = useRef(-1);
@@ -101,7 +115,10 @@ export function GlbAvatar({ url, animator, hideHead = false, pose = "standing", 
       let alpha = 1;
       if (pose === "seated") {
         clock.current += Math.min(dt, 0.1);
-        alpha = seatingPose(body, clock.current, animator.breath, targets);
+        const settled = clock.current >= ENTRANCE.armsEnd;
+        const posture = settled ? director.update(Math.min(dt, 0.1), cuesRef.current) : undefined;
+        alpha = seatingPose(body, clock.current, animator.breath, targets, posture);
+        if (motion) motion.chairBack = posture ? CHAIR_PUSHBACK * Math.min(1, posture.stand * 1.6) : 0;
         body.apply(targets, animator.headQuat);
       } else {
         body.apply(null, animator.headQuat);

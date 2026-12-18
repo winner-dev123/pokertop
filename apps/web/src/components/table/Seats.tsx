@@ -1,11 +1,14 @@
 "use client";
 import type { AvatarConfig, PokerActionKind } from "@pokertop/shared";
-import { useEffect, useMemo, useState } from "react";
+import { useFrame } from "@react-three/fiber";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type * as THREE from "three";
 import { SceneLabel } from "@/components/three/SceneLabel";
 import { Avatar } from "@/components/avatar/Avatar";
 import { Dot, cx } from "@/components/ui/primitives";
 import { type MessageKey, t } from "@/i18n";
 import type { AvatarDriver } from "@/lib/avatar/driver";
+import type { PostureCues, SeatMotion } from "@/lib/avatar/posture";
 import { formatChips } from "@/lib/play/cards";
 import type { SeatPose } from "@/lib/table/seats";
 import { Chair } from "./TableObjects";
@@ -98,6 +101,23 @@ function NamePlate({ o, focused, actionTimeoutMs }: { o: SeatOccupant; focused: 
   );
 }
 
+/** A chair that slides back while its player stands up. */
+function MovingChair({ accent, motion }: { accent: string; motion: SeatMotion }) {
+  const ref = useRef<THREE.Group>(null);
+  useFrame(() => {
+    if (ref.current) ref.current.position.z = -motion.chairBack;
+  });
+  return (
+    <group ref={ref}>
+      <Chair accent={accent} />
+    </group>
+  );
+}
+
+function postureCues(play: SeatPlay | undefined): PostureCues | null {
+  return play ? { toAct: play.toAct, won: play.won, stack: play.stack, folded: play.folded, sittingOut: play.sittingOut } : null;
+}
+
 function glanceYaws(seat: SeatPose, others: SeatPose[]): number[] {
   const out: number[] = [];
   for (const o of others) {
@@ -121,6 +141,7 @@ export function Seats({ seats, occupants, accent, detail, hideOwnHead, focusSeat
   actionTimeoutMs?: number;
 }) {
   const bySeat = useMemo(() => new Map(occupants.map((o) => [o.seat, o])), [occupants]);
+  const motions = useMemo(() => seats.map((): SeatMotion => ({ chairBack: 0 })), [seats]);
   const occupiedPoses = useMemo(() => occupants.map((o) => seats[o.seat]!).filter(Boolean), [occupants, seats]);
   return (
     <group>
@@ -128,11 +149,12 @@ export function Seats({ seats, occupants, accent, detail, hideOwnHead, focusSeat
         const o = bySeat.get(s.index);
         return (
           <group key={s.index} position={[s.x, 0, s.z]} rotation={[0, s.yaw, 0]}>
-            <Chair accent={accent} />
+            <MovingChair accent={accent} motion={motions[s.index]!} />
             {o ? (
               <>
                 {/* Keyed by player: a new occupant walks in and sits down. */}
                 <Avatar key={o.playerId} config={o.config} driver={o.driver} seed={o.playerId} pose="seated" detail={detail} entrance
+                  cues={postureCues(o.play)} seatMotion={motions[s.index]}
                   glanceYaws={glanceYaws(s, occupiedPoses.filter((p) => p.index !== s.index))}
                   hideHead={o.isMe && hideOwnHead} onSelect={o.isMe ? undefined : () => onFocus(s.index)} />
                 {/* Your own stack and status live in the action bar; a plate here would cover the board. */}

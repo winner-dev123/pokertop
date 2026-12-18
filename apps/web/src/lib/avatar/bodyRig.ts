@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { type Posture, initialPosture } from "./posture";
 
 /**
  * Runtime controller for the auto-rigged character skeleton (tools/asset-pipeline/src/rig-avatar.mjs).
@@ -34,8 +35,12 @@ export interface BodyTargets {
   arms: number;
   handL: THREE.Vector3;
   handR: THREE.Vector3;
-  /** 0 = hands continue the forearm, 1 = hands rest along SEAT.handDir (over the rail onto the felt). */
+  /** 0 = hands continue the forearm, 1 = hands point along handDir (fingers over the rail, a knee, the lap). */
   handRest: number;
+  /** Resting hand direction for the left hand (x mirrored for the right). */
+  handDir: THREE.Vector3;
+  /** Leg cross: +1 left over right, −1 right over left. */
+  cross: number;
   /** Breathing phase 0..1. */
   breath: number;
 }
@@ -43,7 +48,7 @@ export interface BodyTargets {
 export function createBodyTargets(): BodyTargets {
   return {
     hips: new THREE.Vector3(), yaw: 0, lean: 0, upright: 0, legs: 0, footL: new THREE.Vector3(), footR: new THREE.Vector3(),
-    arms: 0, handL: new THREE.Vector3(), handR: new THREE.Vector3(), handRest: 0, breath: 0,
+    arms: 0, handL: new THREE.Vector3(), handR: new THREE.Vector3(), handRest: 0, handDir: new THREE.Vector3(...SEAT.handDir), cross: 0, breath: 0,
   };
 }
 
@@ -193,7 +198,7 @@ export class BodyRig {
         this.setLocal(`${side}Arm`, `${side}Shoulder`, this.aim(`${side}Arm`, `${side}Shoulder`, `${side}ForeArm`, elbow, armW, q1));
         this.setLocal(`${side}ForeArm`, `${side}Arm`, this.aim(`${side}ForeArm`, `${side}Arm`, `${side}Hand`, hand, armW, q1));
         // Hand: swing from the forearm direction to the resting direction (fingers over the rail).
-        const handDir = v2.set(-s * SEAT.handDir[0], SEAT.handDir[1], SEAT.handDir[2]).normalize().applyQuaternion(yawQ);
+        const handDir = v2.set(-s * targets.handDir.x, targets.handDir.y, targets.handDir.z).normalize().applyQuaternion(yawQ);
         const fq = this.rq[`${side}ForeArm`];
         const cur = v1.copy(this.offset[`${side}Hand`]).normalize().applyQuaternion(fq);
         q2.setFromUnitVectors(cur, handDir);
@@ -201,8 +206,18 @@ export class BodyRig {
         this.setLocal(`${side}Hand`, `${side}ForeArm`, q1);
         // Legs.
         const hip = this.rp.Hips.clone().add(v1.copy(this.offset[`${side}UpLeg`]).applyQuaternion(this.rq.Hips));
-        const foot = side === "Left" ? targets.footL : targets.footR;
-        const kneePole = v2.set(s * 0.15, 0.1, 1).applyQuaternion(yawQ).clone();
+        let foot = side === "Left" ? targets.footL : targets.footR;
+        let kneePole = v2.set(s * 0.15, 0.1, 1).applyQuaternion(yawQ).clone();
+        // A crossing leg rests its thigh on the other knee (rising ~17°, angled across) with the shin
+        // hanging just in front of the other shin; the foot lifts on the way over.
+        const cw = Math.max(0, s * targets.cross);
+        if (cw > 0) {
+          const knee = v1.set(-s * 0.2, 0.29, 0.94).normalize().applyQuaternion(yawQ).multiplyScalar(sl.thigh).add(hip);
+          const crossed = v4.set(-s * 0.25, -0.93, 0.25).normalize().applyQuaternion(yawQ).multiplyScalar(sl.shin).add(knee);
+          crossed.y += 0.12 * 4 * cw * (1 - cw);
+          foot = foot.clone().lerp(crossed, cw);
+          kneePole.lerp(knee.sub(hip).normalize(), cw);
+        }
         const knee = solveTwoBone(hip, foot, sl.thigh, sl.shin, kneePole, new THREE.Vector3());
         this.setLocal(`${side}UpLeg`, "Hips", this.aim(`${side}UpLeg`, "Hips", `${side}Leg`, knee, targets.legs, q1));
         this.setLocal(`${side}Leg`, `${side}UpLeg`, this.aim(`${side}Leg`, `${side}UpLeg`, `${side}Foot`, foot, targets.legs, q1));
@@ -247,13 +262,71 @@ export const SEAT = {
   lean: 0.2,
 } as const;
 
+const SETTLED = initialPosture();
+
+/** Hand rest spots (left hand; x mirrored for the right) and their finger directions, seated. */
+const HAND_SPOTS = {
+  table: { dir: SEAT.handDir },
+  knees: { dir: [0.1, -0.8, 0.6] },
+  lap: { dir: [0.6, -0.35, 0.72] },
+} as const;
+
+/** Chair slides back this far (metres) when its player stands up. */
+export const CHAIR_PUSHBACK = 0.32;
+
+/**
+ * Targets for a settled player from the posture director: seated variations, crossed legs and
+ * standing up (the chair slides back first, see CHAIR_PUSHBACK).
+ */
+function postureTargets(rig: BodyRig, p: Posture, breath: number, footY: number, out: BodyTargets): void {
+  const r = rig.rest, thigh = rig.len.thigh;
+  const standHipsY = r.Hips.y - 0.01;
+  const s = ease(p.stand);
+  const breathY = 0.004 * Math.sin(breath * Math.PI * 2);
+  out.yaw = 0;
+  out.arms = 1;
+  out.legs = 1;
+  out.cross = p.cross * (1 - s);
+  const hipsZ = SEAT.hipsZ + p.slide;
+  // Seated hands: a weighted mix of the rest spots, arcing up over the rail when moving to/from it.
+  const crossAbs = Math.abs(p.cross);
+  const lapY = SEAT.hipsY + 0.1 + 0.05 * crossAbs;
+  const hx = SEAT.handX * p.table + 0.13 * p.knees + 0.075 * p.lap;
+  const hy = SEAT.handY * p.table + (SEAT.hipsY + 0.12) * p.knees + lapY * p.lap + 0.16 * 4 * p.table * (1 - p.table);
+  const hz = SEAT.handZ * p.table + (hipsZ + thigh * 0.8) * p.knees + (hipsZ + thigh * 0.5) * p.lap;
+  out.handDir.set(0, 0, 0);
+  for (const [spot, w] of [["table", p.table], ["knees", p.knees], ["lap", p.lap]] as const) {
+    const d = HAND_SPOTS[spot].dir;
+    out.handDir.x += d[0] * w; out.handDir.y += d[1] * w; out.handDir.z += d[2] * w;
+  }
+  out.handL.set(hx, hy, hz);
+  out.handR.set(-hx, hy, hz);
+  // Seated feet (a crossing leg is placed by BodyRig.apply from `cross`; the other foot moves in a little).
+  const footZ = hipsZ + thigh * 0.93;
+  out.footL.set(0.11 - 0.03 * Math.max(0, -p.cross), footY, footZ);
+  out.footR.set(-(0.11 - 0.03 * Math.max(0, p.cross)), footY, footZ);
+  out.hips.set(0, SEAT.hipsY + breathY, hipsZ);
+  out.lean = p.lean;
+  out.handRest = 1 - s;
+  if (s <= 0) return;
+  // Standing: in front of the pushed-back chair, a fist raised when cheering.
+  const standZ = 0.1;
+  out.hips.set(0, SEAT.hipsY + breathY + (standHipsY - SEAT.hipsY) * s, hipsZ + (standZ - hipsZ) * s);
+  out.lean = p.lean * (1 - s) + 0.03 * s + 0.35 * Math.sin(Math.PI * s);
+  out.footL.lerp(v1.set(0.1, footY, standZ - 0.02), s);
+  out.footR.lerp(v1.set(-0.1, footY, standZ - 0.02), s);
+  out.handL.lerp(v1.set(0.2, standHipsY - 0.1, standZ + 0.05), s);
+  const fist = v2.set(r.RightArm.x - 0.03, r.RightArm.y + 0.42, standZ + 0.16);
+  out.handR.lerp(v1.set(-0.2, standHipsY - 0.1, standZ + 0.05).lerp(fist, p.cheer), s);
+}
+
 export const ENTRANCE = { fade: 0.45, walkEnd: 1.55, turnEnd: 2.0, sitEnd: 3.25, armsEnd: 3.9 } as const;
 
 /**
  * Body targets at time `t` (seconds since the avatar appeared). After ENTRANCE.armsEnd the avatar is
  * seated. Returns the opacity for the fade-in.
  */
-export function seatingPose(rig: BodyRig, t: number, breath: number, out: BodyTargets): number {
+export function seatingPose(rig: BodyRig, t: number, breath: number, out: BodyTargets, posture: Posture = SETTLED): number {
   const r = rig.rest;
   const standHipsY = r.Hips.y - 0.01;
   // Ankle height in a flat stance (a sculpted stride may have one heel raised).
@@ -262,6 +335,8 @@ export function seatingPose(rig: BodyRig, t: number, breath: number, out: BodyTa
   out.upright = 1;
   out.breath = breath;
   out.legs = 1;
+  out.cross = 0;
+  out.handDir.set(...SEAT.handDir);
   const seatedHands = () => {
     out.handL.set(SEAT.handX, SEAT.handY, SEAT.handZ);
     out.handR.set(-SEAT.handX, SEAT.handY, SEAT.handZ);
@@ -272,13 +347,7 @@ export function seatingPose(rig: BodyRig, t: number, breath: number, out: BodyTa
     out.footR.set(-0.11, footY, z);
   };
   if (t >= ENTRANCE.armsEnd) {
-    out.hips.set(0, SEAT.hipsY + 0.004 * Math.sin(breath * Math.PI * 2), SEAT.hipsZ);
-    out.yaw = 0;
-    out.lean = 0.05 + SEAT.lean;
-    out.arms = 1;
-    out.handRest = 1;
-    seatedHands();
-    seatedFeet();
+    postureTargets(rig, posture, breath, footY, out);
     return 1;
   }
   const relaxed = (x: number, z: number, yaw: number, swing: number) => {

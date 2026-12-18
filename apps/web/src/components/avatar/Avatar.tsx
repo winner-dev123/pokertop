@@ -4,6 +4,7 @@ import type { ThreeEvent } from "@react-three/fiber";
 import { Component, type ReactNode, Suspense, useEffect, useMemo } from "react";
 import { AvatarAnimator } from "@/lib/avatar/animator";
 import type { AvatarDriver } from "@/lib/avatar/driver";
+import type { PostureCues, SeatMotion } from "@/lib/avatar/posture";
 import { GlbAvatar } from "./GlbAvatar";
 import { type AvatarPose, ProceduralAvatar } from "./ProceduralAvatar";
 
@@ -23,6 +24,10 @@ export interface AvatarProps {
   label?: string;
   /** Play the walk-in / sit-down entrance (seated, auto-rigged models). */
   entrance?: boolean;
+  /** Game state for seated body language (auto-rigged models). */
+  cues?: PostureCues | null;
+  /** Chair shared with this seat (pushed back when the player stands up). */
+  seatMotion?: SeatMotion;
 }
 
 class GlbBoundary extends Component<{ fallback: ReactNode; children: ReactNode }, { failed: boolean }> {
@@ -43,7 +48,7 @@ class GlbBoundary extends Component<{ fallback: ReactNode; children: ReactNode }
  * `config.baseModel` is set (falls back on load failure), otherwise the
  * procedural preview avatar. Animation is driven by a mutable AvatarDriver.
  */
-export function Avatar({ config, driver, seed, pose = "standing", detail = "high", glanceYaws, hideHead, position, rotationY = 0, onSelect, entrance = false }: AvatarProps) {
+export function Avatar({ config, driver, seed, pose = "standing", detail = "high", glanceYaws, hideHead, position, rotationY = 0, onSelect, entrance = false, cues = null, seatMotion }: AvatarProps) {
   const animator = useMemo(() => new AvatarAnimator(driver, seed), [driver, seed]);
   useEffect(() => {
     animator.idle.options = { glanceYaws, tablePitch: pose === "seated" ? 0.2 : 0.12 };
@@ -71,7 +76,8 @@ export function Avatar({ config, driver, seed, pose = "standing", detail = "high
       {useModel ? (
         <GlbBoundary fallback={procedural}>
           <Suspense fallback={procedural}>
-            <GlbAvatar url={`/avatars/${config.baseModel}.glb`} animator={animator} hideHead={hideHead} pose={pose} entrance={entrance} />
+            <GlbAvatar url={`/avatars/${config.baseModel}.glb`} animator={animator} hideHead={hideHead} pose={pose} entrance={entrance}
+              seed={seed} cues={cues} motion={seatMotion} crossLegs={!model.gown} />
           </Suspense>
         </GlbBoundary>
       ) : (

@@ -127,7 +127,7 @@ node src/render-ortho.mjs rigged.glb check.png                                  
 FACE=0.01,1.55 MORPH=jawOpen:0.8,mouthSmileLeft:0.6,mouthSmileRight:0.6 FRONT=1 node src/render-ortho.mjs rigged.glb face.png
 ```
 
-Run it on a converted model (after the texture steps above), check the renders, then copy it over `apps/web/public/avatars/my-id.glb`. In the app, a rigged character walks in from beside its chair, sits, rests its forearms on the rail with the hands over the felt, breathes, follows head tracking (neck 35% / head 65%) and plays camera expressions. Limits: eyes are painted on (blink and squint fold the lids, there is no eyeball rotation), the mouth interior is approximate, and very wide jaw values show faint stretch lines on the neck.
+Run it on a converted model (after the texture steps above), check the renders, then copy it over `apps/web/public/avatars/my-id.glb`. In the app, a rigged character walks in from beside its chair, sits, rests its forearms on the rail with the hands over the felt, then keeps moving like a real player (leaning in, sitting upright, hands on the knees or in the lap, leaning back, crossing and uncrossing the legs — gowns stay uncrossed); on its turn it sits up straight with its hands on the table, and after a win that lifts its morale high (morale comes from chips won and lost only, never from the camera) it pushes its chair back, stands with a raised fist and sits down again. It breathes, follows head tracking (neck 35% / head 65%) and plays camera expressions. Limits: eyes are painted on (blink and squint fold the lids, there is no eyeball rotation), the mouth interior is approximate, and very wide jaw values show faint stretch lines on the neck.
 
 ## Back office (staff)
 
