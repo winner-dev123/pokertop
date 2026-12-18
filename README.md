@@ -88,6 +88,17 @@ pnpm --filter @pokertop/asset-pipeline avatar -- --in path/to/model.fbx --out ap
 
 Upscaled detail is reconstructed by the model, not recovered — always compare a close-up before shipping. `whiten-teeth` only touches bright, unsaturated texels in the UV islands around `--mouth` (lips and gums are left alone) and keeps a hint of shading so the smile still has depth; with a closed mouth it leaves the texture unchanged. This raises a character to roughly 5–6 MB.
 
+**Blotchy skin, seams and specks (used for Everyday Casual).** Some AI textures have dark smudges, mismatched seams and stray blue/grey specks on the face. Run on the upscaled texture, before converting:
+
+```bash
+node tools/asset-pipeline/src/smooth-skin.mjs --glb apps/web/public/avatars/my-id.glb --texture up.png --out up-smooth.png \
+  --nose <nose> --normal model_texture_normal.png --normal-out normal-smooth.png
+pnpm --filter @pokertop/asset-pipeline avatar -- --in path/to/model.fbx --out apps/web/public/avatars/my-id.glb \
+  --head <nose> --base-color up-smooth.png --normal normal-smooth.png --color-texture 4096 --sharpen 0 --fix-slivers 48
+```
+
+`smooth-skin` gives every head texel its 3D position and evens out the skin tone on the surface (so it works across UV seams), keeping eyes, lashes, brows, lips and hair as they are and fine skin detail on top; it also flattens the normal map over the corrected skin and recolours tiny/misbaked atlas islands from the surface around them in 3D. `--fix-slivers` (converter) handles what a texture can't: tiny triangles packed edge to edge with unrelated ones get their UVs collapsed onto their own texel (or a dedicated texel), so texture filtering can't blend in e.g. denim next to skin.
+
 Set `rigged: true` only for models with a humanoid skeleton (they can then sit at tables and turn their heads), and `faceTracking: true` only if the mesh has ARKit-named blendshapes. Unrigged models show in the Studio and lobby; at tables the player appears with their custom avatar instead.
 
 ## Back office (staff)

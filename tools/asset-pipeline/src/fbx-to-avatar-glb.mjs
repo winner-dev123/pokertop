@@ -16,6 +16,13 @@
  *   --texture <px>    roughness/metal and emission maps (default 1024)
  *   --base-color <png>  use this base color image instead of <name>.png (e.g. an
  *                     AI-upscaled version from upscale-texture.py); same UV layout.
+ *   --fix-slivers <texels²>  small triangles (below this area in the base color texture) whose
+ *                     texture footprint bleeds into an unrelated part of the atlas get their
+ *                     own vertices with the UV collapsed onto their own texel. Removes the
+ *                     blue/grey specks AI atlases cause. Try 24.
+ *   --color-format webp|jpeg  base color encoding (default webp). jpeg keeps full colour
+ *                     resolution (4:4:4) — use with --fix-slivers on tightly packed atlases.
+ *   --normal <png>    use this normal map instead of <name>_normal.png (e.g. from smooth-skin.mjs)
  *   --sharpen <sigma> light unsharp mask on the base color (default 0.6, 0 = off).
  *                     AI textures give faces few pixels; this keeps them crisp up close.
  *   --yaw <deg>       extra rotation about Y so the model faces +Z (default 0)
@@ -63,6 +70,9 @@ const { values: args } = parseArgs({
     "min-roughness": { type: "string", default: "0.45" },
     sharpen: { type: "string", default: "0.6" },
     "base-color": { type: "string" },
+    normal: { type: "string" },
+    "fix-slivers": { type: "string" },
+    "color-format": { type: "string", default: "webp" },
   },
 });
 if (!args.in || !args.out) {
@@ -187,7 +197,7 @@ if (baseFile) {
   const { data, mime } = await image(baseFile, { sharpen: true });
   material.setBaseColorTexture(doc.createTexture("baseColor").setImage(data).setMimeType(mime));
 }
-const normalFile = find("_normal");
+const normalFile = args.normal ?? find("_normal");
 if (normalFile) {
   const { data, mime } = await image(normalFile);
   material.setNormalTexture(doc.createTexture("normal").setImage(data).setMimeType(mime));
@@ -235,10 +245,152 @@ if (bodyPrim) {
   const ratio = Math.min(1, Math.max(0.01, (targetTris - headTris) / bodyTris));
   simplifyPrimitive(bodyPrim, { simplifier: MeshoptSimplifier, ratio, error: maxError, lockBorder: true });
 }
+// Sliver fix: AI atlases pack tiny triangles from unrelated body parts edge to edge with no
+// gutter, so texture filtering blends a neighbour's texel in (denim next to skin) and the
+// triangle renders as a speck. Find small triangles whose sampling footprint (their texels
+// ± 1) includes texels belonging to a far-away part of the model, give them their own vertices
+// and collapse their UV onto their own closest texel, so they sample only that texel.
+let sliversFixed = 0;
+if (args["fix-slivers"] && baseFile) {
+  const { width: tw, height: th } = await sharp(baseFile).metadata();
+  const maxArea = Number(args["fix-slivers"]), farM = 0.015;
+  const prims = [headPrim, bodyPrim].filter(Boolean);
+  // Which 3D point does each texel belong to?
+  const tpos = new Float32Array(tw * th * 3), towned = new Uint8Array(tw * th);
+  const A = [0, 0, 0], B = [0, 0, 0], C = [0, 0, 0], ua = [0, 0], ub = [0, 0], uc = [0, 0];
+  const triLoop = (prim, fn) => {
+    const P = prim.getAttribute("POSITION"), U = prim.getAttribute("TEXCOORD_0"), idx = prim.getIndices()?.getArray();
+    if (!P || !U || !idx) return;
+    for (let t = 0; t < idx.length; t += 3) {
+      P.getElement(idx[t], A); P.getElement(idx[t + 1], B); P.getElement(idx[t + 2], C);
+      U.getElement(idx[t], ua); U.getElement(idx[t + 1], ub); U.getElement(idx[t + 2], uc);
+      fn(t, [ua[0] * tw, ua[1] * th], [ub[0] * tw, ub[1] * th], [uc[0] * tw, uc[1] * th]);
+    }
+  };
+  for (const prim of prims) triLoop(prim, (t, pa, pb, pc) => {
+    const det = (pb[1] - pc[1]) * (pa[0] - pc[0]) + (pc[0] - pb[0]) * (pa[1] - pc[1]);
+    if (Math.abs(det) < 1e-12) return;
+    const x0 = Math.max(0, Math.floor(Math.min(pa[0], pb[0], pc[0]))), x1 = Math.min(tw - 1, Math.ceil(Math.max(pa[0], pb[0], pc[0])));
+    const y0 = Math.max(0, Math.floor(Math.min(pa[1], pb[1], pc[1]))), y1 = Math.min(th - 1, Math.ceil(Math.max(pa[1], pb[1], pc[1])));
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const px = x + 0.5, py = y + 0.5;
+      const l1 = ((pb[1] - pc[1]) * (px - pc[0]) + (pc[0] - pb[0]) * (py - pc[1])) / det;
+      const l2 = ((pc[1] - pa[1]) * (px - pc[0]) + (pa[0] - pc[0]) * (py - pc[1])) / det;
+      const l3 = 1 - l1 - l2;
+      if (l1 < -1e-4 || l2 < -1e-4 || l3 < -1e-4) continue;
+      const i = y * tw + x;
+      towned[i] = 1;
+      for (let c = 0; c < 3; c++) tpos[i * 3 + c] = l1 * A[c] + l2 * B[c] + l3 * C[c];
+    }
+  });
+  // Triangles that own no texel of their own (their UVs overlap unrelated triangles) get a
+  // dedicated 2×2 block in unused atlas space, painted with the colour of trusted texels (large
+  // islands) around them in 3D.
+  const texture = material.getBaseColorTexture();
+  const { data: img } = await sharp(texture.getImage()).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const lab = new Int32Array(tw * th), areaOf = [0], stack = [];
+  for (let i = 0; i < tw * th; i++) {
+    if (!towned[i] || lab[i]) continue;
+    const id = areaOf.length; areaOf.push(0); lab[i] = id; stack.push(i);
+    while (stack.length) {
+      const j = stack.pop(), x = j % tw; areaOf[id]++;
+      for (const k of [x > 0 ? j - 1 : -1, x < tw - 1 ? j + 1 : -1, j - tw, j + tw]) if (k >= 0 && k < tw * th && towned[k] && !lab[k]) { lab[k] = id; stack.push(k); }
+    }
+  }
+  const trustedArea = 1024 * (tw * th) / (2048 * 2048), cellM = 0.004, field = new Map();
+  const ck = (p) => p.map((v) => Math.floor(v / cellM)).join(",");
+  for (let i = 0; i < tw * th; i++) {
+    if (!towned[i] || areaOf[lab[i]] < trustedArea) continue;
+    const k = ck([tpos[i * 3], tpos[i * 3 + 1], tpos[i * 3 + 2]]);
+    let e = field.get(k);
+    if (!e) field.set(k, (e = [0, 0, 0, 0]));
+    e[0] += img[i * 3]; e[1] += img[i * 3 + 1]; e[2] += img[i * 3 + 2]; e[3]++;
+  }
+  const colourAt = (p) => {
+    const b = p.map((v) => Math.floor(v / cellM));
+    for (const R of [1, 2, 4]) {
+      const sum = [0, 0, 0, 0];
+      for (let dz = -R; dz <= R; dz++) for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
+        const e = field.get(`${b[0] + dx},${b[1] + dy},${b[2] + dz}`);
+        if (e) for (let c = 0; c < 4; c++) sum[c] += e[c];
+      }
+      if (sum[3]) return sum.slice(0, 3).map((v) => Math.round(v / sum[3]));
+    }
+    return null;
+  };
+  const taken = new Uint8Array(tw * th);
+  let scan = 0, imgChanged = false;
+  const freeBlock = () => {
+    for (; scan < (tw / 2) * (th / 2); scan++) {
+      const bx = (scan % (tw / 2)) * 2, by = Math.floor(scan / (tw / 2)) * 2;
+      if (bx < 1 || by < 1 || bx + 2 >= tw || by + 2 >= th) continue;
+      let ok = true;
+      for (let y = by - 1; y <= by + 2 && ok; y++) for (let x = bx - 1; x <= bx + 2; x++) if (towned[y * tw + x] || taken[y * tw + x]) { ok = false; break; }
+      if (!ok) continue;
+      scan++;
+      for (let y = by; y < by + 2; y++) for (let x = bx; x < bx + 2; x++) taken[y * tw + x] = 1;
+      return [bx, by];
+    }
+    return null;
+  };
+  for (const prim of prims) {
+    const uv = prim.getAttribute("TEXCOORD_0"), idxAcc = prim.getIndices();
+    if (!uv || !idxAcc) continue;
+    const collapse = new Map(); // triangle offset → [u, v]
+    triLoop(prim, (t, pa, pb, pc) => {
+      const area = Math.abs((pb[0] - pa[0]) * (pc[1] - pa[1]) - (pc[0] - pa[0]) * (pb[1] - pa[1])) / 2;
+      if (area >= maxArea) return;
+      const cen = [0, 1, 2].map((c) => (A[c] + B[c] + C[c]) / 3);
+      const x0 = Math.max(0, Math.floor(Math.min(pa[0], pb[0], pc[0]) - 0.5)), x1 = Math.min(tw - 1, Math.floor(Math.max(pa[0], pb[0], pc[0]) + 0.5));
+      const y0 = Math.max(0, Math.floor(Math.min(pa[1], pb[1], pc[1]) - 0.5)), y1 = Math.min(th - 1, Math.floor(Math.max(pa[1], pb[1], pc[1]) + 0.5));
+      let far = false, best = -1, bestD = Infinity;
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+        const i = y * tw + x;
+        if (!towned[i]) continue; // unused texel: filled by edge padding
+        const d = Math.hypot(tpos[i * 3] - cen[0], tpos[i * 3 + 1] - cen[1], tpos[i * 3 + 2] - cen[2]);
+        if (d > farM) far = true;
+        if (d < bestD) { bestD = d; best = i; }
+      }
+      if (!far) return;
+      if (best >= 0 && bestD <= farM) { collapse.set(t, [((best % tw) + 0.5) / tw, (Math.floor(best / tw) + 0.5) / th]); return; }
+      const colour = colourAt(cen), blk = colour && freeBlock();
+      if (!blk) return;
+      const [bx, by] = blk;
+      for (let y = by; y < by + 2; y++) for (let x = bx; x < bx + 2; x++) for (let c = 0; c < 3; c++) img[(y * tw + x) * 3 + c] = colour[c];
+      imgChanged = true;
+      collapse.set(t, [(bx + 1) / tw, (by + 1) / th]);
+    });
+    if (!collapse.size) continue;
+    const idx = Array.from(idxAcc.getArray());
+    const semantics = prim.listSemantics();
+    const accs = semantics.map((s) => prim.getAttribute(s));
+    const cols = accs.map((acc) => Array.from(acc.getArray()));
+    let count = accs[0].getCount();
+    for (const [t, [cu, cv]] of collapse) {
+      for (let k = 0; k < 3; k++) {
+        const src = idx[t + k];
+        accs.forEach((acc, s) => {
+          const n = acc.getElementSize();
+          for (let e = 0; e < n; e++) cols[s].push(cols[s][src * n + e]);
+          if (semantics[s] === "TEXCOORD_0") { cols[s][count * n] = cu; cols[s][count * n + 1] = cv; }
+        });
+        idx[t + k] = count++;
+      }
+      sliversFixed++;
+    }
+    accs.forEach((acc, s) => acc.setArray(new (acc.getArray().constructor)(cols[s])));
+    idxAcc.setArray(count > 65535 ? Uint32Array.from(idx) : Uint16Array.from(idx));
+  }
+  if (imgChanged) texture.setImage(await sharp(img, { raw: { width: tw, height: th, channels: 3 } }).png().toBuffer()).setMimeType("image/png");
+}
 await doc.transform(
   prune(),
   dedup(),
-  textureCompress({ encoder: sharp, targetFormat: "webp", slots: /^baseColorTexture$/, resize: [colorTexSize, colorTexSize], quality: 95 }),
+  args["color-format"] === "jpeg"
+    // Full-resolution chroma: lossy WebP halves colour resolution, which bleeds neighbouring
+    // islands into tiny triangles of tightly packed AI atlases.
+    ? textureCompress({ encoder: sharp, targetFormat: "jpeg", slots: /^baseColorTexture$/, resize: [colorTexSize, colorTexSize], quality: 92, chromaSubsampling: "4:4:4" })
+    : textureCompress({ encoder: sharp, targetFormat: "webp", slots: /^baseColorTexture$/, resize: [colorTexSize, colorTexSize], quality: 95 }),
   textureCompress({ encoder: sharp, targetFormat: "webp", slots: /^normalTexture$/, resize: [colorTexSize, colorTexSize], quality: 92 }),
   textureCompress({ encoder: sharp, targetFormat: "webp", slots: /^(?!baseColorTexture$|normalTexture$)/, resize: [texSize, texSize], quality: 85 }),
 );
@@ -259,6 +411,7 @@ console.log(JSON.stringify({
   sourceTriangles: Math.round(srcTris),
   triangles: Math.round(outTris),
   headTrianglesSource: headTris,
+  sliversFixed,
   sourceSizeM: { x: +(size.x * scale).toFixed(3), y: targetHeight, z: +(size.z * scale).toFixed(3) },
   bytes: statSync(args.out).size,
   textures: { baseColor: !!baseFile, normal: !!normalFile, roughness: !!roughFile, metallic: !!metalFile, emission: !!emissionFile },
