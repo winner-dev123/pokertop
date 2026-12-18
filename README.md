@@ -92,12 +92,15 @@ Upscaled detail is reconstructed by the model, not recovered — always compare 
 
 ```bash
 node tools/asset-pipeline/src/smooth-skin.mjs --glb apps/web/public/avatars/my-id.glb --texture up.png --out up-smooth.png \
-  --nose <nose> --normal model_texture_normal.png --normal-out normal-smooth.png
+  --nose <nose> --normal model_texture_normal.png --normal-out normal-smooth.png [--mirror-eye +x --mirror-radius 1.7]
 pnpm --filter @pokertop/asset-pipeline avatar -- --in path/to/model.fbx --out apps/web/public/avatars/my-id.glb \
-  --head <nose> --base-color up-smooth.png --normal normal-smooth.png --color-texture 4096 --sharpen 0 --fix-slivers 48
+  --head <nose> --base-color up-smooth.png --normal normal-smooth.png --color-texture 4096 --sharpen 0 --fix-slivers 48 \
+  ["--smooth-eyes=<x,y,z>;<x,y,z>"]
 ```
 
-`smooth-skin` gives every head texel its 3D position and evens out the skin tone on the surface (so it works across UV seams), keeping eyes, lashes, brows, lips and hair as they are and fine skin detail on top; it also flattens the normal map over the corrected skin and recolours tiny/misbaked atlas islands from the surface around them in 3D. `--fix-slivers` (converter) handles what a texture can't: tiny triangles packed edge to edge with unrelated ones get their UVs collapsed onto their own texel (or a dedicated texel), so texture filtering can't blend in e.g. denim next to skin.
+`smooth-skin` gives every head texel its 3D position and evens out the skin tone on the surface (so it works across UV seams), keeping eyes, lashes, brows, lips and hair as they are and fine skin detail on top; it also flattens the normal map over the corrected skin and recolours tiny/misbaked atlas islands from the surface around them in 3D. `--fix-slivers` (converter) handles what a texture can't: tiny triangles packed edge to edge with unrelated ones get their UVs collapsed onto their own texel (or a dedicated 8×8 block), so texture filtering can't blend in e.g. denim next to skin.
+
+**A badly painted eye.** If one eye came out wrong (Everyday Casual's screen-right eye had a grey ring iris), `--mirror-eye +x` (or `-x`) in `smooth-skin` replaces that eye with a mirror image of the other one; `--mirror-radius` sets how far around the eye is replaced (in eye radii). Models sculpted with closed eyes and open eyes only painted on show a dark crease under each eye; the converter's `--smooth-eyes` takes both eye centres (output metres, e.g. `-0.021,1.564,0.094;0.039,1.564,0.092` for Everyday Casual) and smooths that crease out of the geometry. Near those eyes, `--fix-slivers` also colours repaired triangles from their mesh neighbours and repaints small grey/dark flakes. Write the option with `=` (`"--smooth-eyes=..."`): a value starting with `-` is otherwise read as an option.
 
 Set `rigged: true` only for models with a humanoid skeleton (they can then sit at tables and turn their heads), and `faceTracking: true` only if the mesh has ARKit-named blendshapes. Unrigged models show in the Studio and lobby; at tables the player appears with their custom avatar instead.
 

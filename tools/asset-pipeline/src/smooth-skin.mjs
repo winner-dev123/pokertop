@@ -30,6 +30,7 @@ const { values: a } = parseArgs({
     normal: { type: "string" }, "normal-out": { type: "string" }, weights: { type: "string" },
     sigma: { type: "string", default: "0.01" }, strength: { type: "string", default: "0.9" },
     detail: { type: "string", default: "0.6" }, "speck-threshold": { type: "string", default: "40" }, "suspect-threshold": { type: "string", default: "50" }, "normal-flatten": { type: "string", default: "0.7" },
+    "mirror-eye": { type: "string" }, "mirror-dy": { type: "string", default: "0" }, "mirror-radius": { type: "string", default: "1.25" },
   },
 });
 if (!a.glb || !a.texture || !a.out || !a.nose) {
@@ -101,38 +102,7 @@ for (let pass = 0; pass < 2; pass++) {
   for (const [i] of add) cov[i] = 1;
 }
 
-// ---------- 2. skin colour model ----------
-// Log-chroma (r/g, b/g) separates skin from blonde/brown hair, lips, eye whites and brows
-// regardless of shading; value is handled separately so darker blotches still count as skin.
-const lr = (i) => Math.log((rgb[i * 3] + 4) / (rgb[i * 3 + 1] + 4));
-const lb = (i) => Math.log((rgb[i * 3 + 2] + 4) / (rgb[i * 3 + 1] + 4));
-const val = (i) => Math.max(rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]) / 255;
-const median = (arr) => { const s = Float64Array.from(arr).sort(); return s[s.length >> 1]; };
-// Reference: cheeks and forehead (beside/above the nose, on the face surface).
-const ref = { lr: [], lb: [], v: [] };
-for (let i = 0; i < N; i++) {
-  if (!cov[i]) continue;
-  const x = pos[i * 3] - nose[0], y = pos[i * 3 + 1] - nose[1], z = pos[i * 3 + 2] - nose[2];
-  const cheek = Math.abs(Math.abs(x) - 0.035) < 0.012 && Math.abs(y + 0.005) < 0.012 && z > -0.05;
-  const brow = Math.abs(x) < 0.02 && Math.abs(y - 0.075) < 0.012 && z > -0.05;
-  if (cheek || brow) { ref.lr.push(lr(i)); ref.lb.push(lb(i)); ref.v.push(val(i)); }
-}
-if (ref.v.length < 50) throw new Error("could not sample skin near --nose; check the coordinates");
-const r0 = median(ref.lr), b0 = median(ref.lb), v0 = median(ref.v);
-// Chroma tolerance from the spread of the reference (robust MAD), with sensible floors.
-const mad = (arr, c) => median(arr.map((v) => Math.abs(v - c))) * 1.4826;
-const sr = Math.max(0.05, 2.2 * mad(ref.lr, r0)), sb = Math.max(0.07, 2.2 * mad(ref.lb, b0));
-const chromaW = (i, k) => { const d = ((lr(i) - r0) / (sr * k)) ** 2 + ((lb(i) - b0) / (sb * k)) ** 2; return Math.exp(-0.5 * d); };
 const ramp = (v, lo, hi) => Math.min(1, Math.max(0, (v - lo) / (hi - lo)));
-// Splat weight: confidently skin (strict). Blend weight: what gets corrected (looser, so
-// dark smudges — darker, slightly greyer skin — are included; lashes/brows are too dark).
-const splatW = new Float32Array(N), blendW = new Float32Array(N);
-for (let i = 0; i < N; i++) {
-  if (!cov[i]) continue;
-  const v = val(i) / v0;
-  splatW[i] = chromaW(i, 1) * ramp(v, 0.75, 0.9) * (v < 1.25 ? 1 : 0);
-  blendW[i] = chromaW(i, 1.8) * ramp(v, 0.38, 0.55);
-}
 
 // Eyes: find each eye from its whites (bright, unsaturated texels at eye height beside the
 // nose). The eye itself (eyeball, lids, lashes) is protected; the ring of skin around it —
@@ -156,6 +126,88 @@ const eyeDist = (p) => {
   for (const [ex, ey, ez] of eyes) if (p[2] > ez - 0.03) e = Math.min(e, Math.hypot((p[0] - ex) / eyeRX, (p[1] - ey) / eyeRY));
   return e;
 };
+// Optional: replace one eye with the mirror image of the other. AI textures sometimes paint
+// one eye wrongly (e.g. a pale, hollow-looking iris); --mirror-eye +x|-x picks the eye to
+// replace by its side (+x = screen right when the model faces the camera).
+let mirrored = 0;
+const mirrorW = new Uint8Array(N);
+if (a["mirror-eye"]) {
+  if (eyes.length !== 2) throw new Error("--mirror-eye: could not find both eyes");
+  const dst = a["mirror-eye"] === "+x" ? (eyes[0][0] > eyes[1][0] ? 0 : 1) : (eyes[0][0] < eyes[1][0] ? 0 : 1);
+  const eS = eyes[1 - dst], eD = eyes[dst];
+  const mx = (eS[0] + eD[0]) / 2, dy = Number(a["mirror-dy"]); // mirror plane x; optional vertical offset
+  const cD = [2 * mx - eS[0], eS[1] + dy]; // where the replaced eye goes (the bad eye's own centre is unreliable)
+  // Frontal 2D colour grid of the good eye (front-most texel per cell).
+  const cell = 0.0003, R = 1.7;
+  const gx0 = eS[0] - R * eyeRX, gy0 = eS[1] - R * eyeRY;
+  const GW = Math.ceil((2 * R * eyeRX) / cell) + 1, GH = Math.ceil((2 * R * eyeRY) / cell) + 1;
+  const gcol = new Float32Array(GW * GH * 3), gz = new Float32Array(GW * GH).fill(-Infinity);
+  for (let i = 0; i < N; i++) {
+    if (!cov[i] || pos[i * 3 + 2] < eS[2] - 0.02) continue;
+    const cx = Math.floor((pos[i * 3] - gx0) / cell), cy = Math.floor((pos[i * 3 + 1] - gy0) / cell);
+    if (cx < 0 || cy < 0 || cx >= GW || cy >= GH) continue;
+    const g = cy * GW + cx;
+    if (pos[i * 3 + 2] <= gz[g]) continue;
+    gz[g] = pos[i * 3 + 2];
+    for (let c = 0; c < 3; c++) gcol[g * 3 + c] = rgb[i * 3 + c];
+  }
+  for (let pass = 0; pass < 4; pass++) { // fill small holes from neighbours
+    const fill = [];
+    for (let g = 0; g < GW * GH; g++) {
+      if (gz[g] > -Infinity) continue;
+      const x = g % GW, nb = [x > 0 ? g - 1 : -1, x < GW - 1 ? g + 1 : -1, g - GW, g + GW].filter((k) => k >= 0 && k < GW * GH && gz[k] > -Infinity);
+      if (nb.length) fill.push([g, nb]);
+    }
+    for (const [g, nb] of fill) { for (let c = 0; c < 3; c++) gcol[g * 3 + c] = nb.reduce((s, k) => s + gcol[k * 3 + c], 0) / nb.length; gz[g] = 0; }
+  }
+  const inner = Number(a["mirror-radius"]), outer = inner + 0.3;
+  for (let i = 0; i < N; i++) {
+    if (!cov[i] || pos[i * 3 + 2] < eD[2] - 0.02) continue;
+    const px = pos[i * 3], py = pos[i * 3 + 1];
+    const e = Math.hypot((px - cD[0]) / eyeRX, (py - cD[1]) / eyeRY);
+    if (e >= outer) continue;
+    const qx = 2 * mx - px, qy = py - dy;
+    const cx = Math.floor((qx - gx0) / cell), cy = Math.floor((qy - gy0) / cell);
+    if (cx < 0 || cy < 0 || cx >= GW || cy >= GH || gz[cy * GW + cx] === -Infinity) continue;
+    const w = 1 - ramp(e, inner, outer), g = cy * GW + cx;
+    for (let c = 0; c < 3; c++) rgb[i * 3 + c] = Math.round(rgb[i * 3 + c] * (1 - w) + gcol[g * 3 + c] * w);
+    mirrorW[i] = Math.round(w * 255); mirrored++;
+  }
+  eyes[dst] = [cD[0], cD[1], eD[2]];
+}
+
+// ---------- 2. skin colour model ----------
+// Log-chroma (r/g, b/g) separates skin from blonde/brown hair, lips, eye whites and brows
+// regardless of shading; value is handled separately so darker blotches still count as skin.
+const lr = (i) => Math.log((rgb[i * 3] + 4) / (rgb[i * 3 + 1] + 4));
+const lb = (i) => Math.log((rgb[i * 3 + 2] + 4) / (rgb[i * 3 + 1] + 4));
+const val = (i) => Math.max(rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]) / 255;
+const median = (arr) => { const s = Float64Array.from(arr).sort(); return s[s.length >> 1]; };
+// Reference: cheeks and forehead (beside/above the nose, on the face surface).
+const ref = { lr: [], lb: [], v: [] };
+for (let i = 0; i < N; i++) {
+  if (!cov[i]) continue;
+  const x = pos[i * 3] - nose[0], y = pos[i * 3 + 1] - nose[1], z = pos[i * 3 + 2] - nose[2];
+  const cheek = Math.abs(Math.abs(x) - 0.035) < 0.012 && Math.abs(y + 0.005) < 0.012 && z > -0.05;
+  const brow = Math.abs(x) < 0.02 && Math.abs(y - 0.075) < 0.012 && z > -0.05;
+  if (cheek || brow) { ref.lr.push(lr(i)); ref.lb.push(lb(i)); ref.v.push(val(i)); }
+}
+if (ref.v.length < 50) throw new Error("could not sample skin near --nose; check the coordinates");
+const r0 = median(ref.lr), b0 = median(ref.lb), v0 = median(ref.v);
+// Chroma tolerance from the spread of the reference (robust MAD), with sensible floors.
+const mad = (arr, c) => median(arr.map((v) => Math.abs(v - c))) * 1.4826;
+const sr = Math.max(0.05, 2.2 * mad(ref.lr, r0)), sb = Math.max(0.07, 2.2 * mad(ref.lb, b0));
+const chromaW = (i, k) => { const d = ((lr(i) - r0) / (sr * k)) ** 2 + ((lb(i) - b0) / (sb * k)) ** 2; return Math.exp(-0.5 * d); };
+// Splat weight: confidently skin (strict). Blend weight: what gets corrected (looser, so
+// dark smudges — darker, slightly greyer skin — are included; lashes/brows are too dark).
+const splatW = new Float32Array(N), blendW = new Float32Array(N);
+for (let i = 0; i < N; i++) {
+  if (!cov[i]) continue;
+  const v = val(i) / v0;
+  splatW[i] = chromaW(i, 1) * ramp(v, 0.75, 0.9) * (v < 1.25 ? 1 : 0);
+  blendW[i] = chromaW(i, 1.8) * ramp(v, 0.38, 0.55);
+}
+
 if (eyes.length) for (let i = 0; i < N; i++) {
   if (!cov[i]) continue;
   let e = Infinity;
@@ -357,6 +409,69 @@ const repaired = new Uint8Array(N); // texels recoloured here (their normals are
     }
   }
 }
+// Around the eyes the general skin colour is too light for repaired texels (they show as pale
+// flakes on the lids): recolour them from their immediate, non-repaired 3D surroundings.
+let eyeFlakes = 0;
+if (eyes.length) {
+  const cellE = 0.0015, local = new Map(), k3 = (p) => p.map((v) => Math.floor(v / cellE));
+  for (let i = 0; i < N; i++) {
+    if (!cov[i] || repaired[i]) continue;
+    const p = pos.subarray(i * 3, i * 3 + 3);
+    if (eyeDist(p) > 3.2) continue;
+    const k = k3(p).join(",");
+    let e = local.get(k);
+    if (!e) local.set(k, (e = [0, 0, 0, 0]));
+    for (let c = 0; c < 3; c++) e[c] += out[i * 3 + c];
+    e[3]++;
+  }
+  for (let i = 0; i < N; i++) {
+    if (!cov[i] || !repaired[i]) continue;
+    const p = pos.subarray(i * 3, i * 3 + 3);
+    if (eyeDist(p) > 2.8) continue;
+    const b = k3(p);
+    for (const R of [1, 2, 3]) {
+      const sum = [0, 0, 0, 0];
+      for (let dz = -R; dz <= R; dz++) for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
+        const e = local.get(`${b[0] + dx},${b[1] + dy},${b[2] + dz}`);
+        if (e) for (let c = 0; c < 4; c++) sum[c] += e[c];
+      }
+      if (sum[3] >= 4) { for (let c = 0; c < 3; c++) out[i * 3 + c] = Math.round(sum[c] / sum[3]); eyeFlakes++; break; }
+    }
+  }
+}
+// Eye-zone despeckle: AI textures leave small off-colour chips around the eyes. In the ring
+// outside the lash line, replace texels that are far from the median of their 3D neighbourhood.
+let eyeChips = 0;
+if (eyes.length) {
+  const cellE = 0.0015, cells = new Map(), k3 = (p) => p.map((v) => Math.floor(v / cellE));
+  for (let i = 0; i < N; i++) {
+    if (!cov[i]) continue;
+    const p = pos.subarray(i * 3, i * 3 + 3);
+    if (eyeDist(p) > 3.2) continue;
+    const k = k3(p).join(",");
+    let e = cells.get(k);
+    if (!e) cells.set(k, (e = []));
+    e.push(out[i * 3], out[i * 3 + 1], out[i * 3 + 2]);
+  }
+  const src = Buffer.from(out);
+  const med = (v) => { v.sort((p, q) => p - q); return v[v.length >> 1]; };
+  for (let i = 0; i < N; i++) {
+    if (!cov[i]) continue;
+    const p = pos.subarray(i * 3, i * 3 + 3), e = eyeDist(p);
+    if (e < 1.15 || e > 2.8) continue;
+    const b = k3(p), r = [], g = [], bl = [];
+    for (let dz = -1; dz <= 1; dz++) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const c = cells.get(`${b[0] + dx},${b[1] + dy},${b[2] + dz}`);
+      if (c) for (let j = 0; j < c.length; j += 3) { r.push(c[j]); g.push(c[j + 1]); bl.push(c[j + 2]); }
+    }
+    if (r.length < 12) continue;
+    const m = [med(r), med(g), med(bl)];
+    if (Math.max(...[0, 1, 2].map((c) => Math.abs(src[i * 3 + c] - m[c]))) > 40) {
+      for (let c = 0; c < 3; c++) out[i * 3 + c] = m[c];
+      eyeChips++;
+    }
+  }
+}
 const keep = Uint8Array.from(any, (v, i) => v | repaired[i]);
 // Despeckle: AI bakes leave single cool (blue/grey/white) texels in warm skin and hair, which
 // show as specks. Replace texels much bluer than the median of their used neighbours;
@@ -388,9 +503,9 @@ padEdges(out, W, H, keep, padPasses);
 await sharp(out, { raw: { width: W, height: H, channels: 3 } }).png().toFile(a.out);
 
 if (a.weights) {
-  // R = blend (corrected), G = splat (skin reference), B = head coverage
+  // R = skin blend (corrected), G = repaired (atlas fixes), B = mirrored eye
   const wimg = Buffer.alloc(N * 3);
-  for (let i = 0; i < N; i++) { wimg[i * 3] = Math.round(blendW[i] * 255); wimg[i * 3 + 1] = Math.round(splatW[i] * 255); wimg[i * 3 + 2] = cov[i] ? 60 : 0; }
+  for (let i = 0; i < N; i++) { wimg[i * 3] = Math.round(blendW[i] * 255); wimg[i * 3 + 1] = repaired[i] ? 255 : 0; wimg[i * 3 + 2] = mirrorW[i]; }
   await sharp(wimg, { raw: { width: W, height: H, channels: 3 } }).png().toFile(a.weights);
 }
 
@@ -398,10 +513,15 @@ if (a.weights) {
 if (a.normal && a["normal-out"]) {
   const { data: nrm, info: ni } = await sharp(a.normal).removeAlpha().raw().toBuffer({ resolveWithObject: true });
   const nb = await sharp(blendBuf, { raw: { width: W, height: H, channels: 1 } }).resize(ni.width, ni.height).extractChannel(0).raw().toBuffer();
+  // Also flatten around the eyes: baked lid creases belong to the painted eye (and to the
+  // old position of a mirrored eye), and read as dark smears on the smooth lids.
+  const eyeMask = Buffer.alloc(N);
+  if (eyes.length) for (let i = 0; i < N; i++) if (cov[i]) eyeMask[i] = Math.round((1 - ramp(eyeDist(pos.subarray(i * 3, i * 3 + 3)), 2.0, 2.5)) * 255);
+  const em = await sharp(eyeMask, { raw: { width: W, height: H, channels: 1 } }).resize(ni.width, ni.height).extractChannel(0).raw().toBuffer();
   const flat = [128, 128, 255], k = Number(a["normal-flatten"]);
   const no = Buffer.from(nrm);
   for (let i = 0; i < ni.width * ni.height; i++) {
-    const t = (nb[i] / 255) * k;
+    const t = Math.max((nb[i] / 255) * k, em[i] / 255);
     if (t <= 0) continue;
     for (let c = 0; c < 3; c++) no[i * 3 + c] = Math.round(nrm[i * 3 + c] * (1 - t) + flat[c] * t);
   }
@@ -411,4 +531,4 @@ if (a.normal && a["normal-out"]) {
   }
   await sharp(no, { raw: { width: ni.width, height: ni.height, channels: 3 } }).png().toFile(a["normal-out"]);
 }
-console.log(JSON.stringify({ headTriangles: tris, eyes: eyes.map((e) => e.map((v, c) => +((v - nose[c]) * 100).toFixed(1))), skinRef: { lr: +r0.toFixed(3), lb: +b0.toFixed(3), v: +v0.toFixed(2), sr: +sr.toFixed(3), sb: +sb.toFixed(3) }, grid: [GX, GY, GZ], texelsChanged: changed, specks, slivers: slivers.length, sliverTexels, strays }));
+console.log(JSON.stringify({ headTriangles: tris, mirrored, eyes: eyes.map((e) => e.map((v, c) => +((v - nose[c]) * 100).toFixed(1))), skinRef: { lr: +r0.toFixed(3), lb: +b0.toFixed(3), v: +v0.toFixed(2), sr: +sr.toFixed(3), sb: +sb.toFixed(3) }, grid: [GX, GY, GZ], texelsChanged: changed, specks, slivers: slivers.length, sliverTexels, strays, eyeFlakes, eyeChips }));
