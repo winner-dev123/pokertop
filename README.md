@@ -127,7 +127,7 @@ node src/render-ortho.mjs rigged.glb check.png                                  
 FACE=0.01,1.55 MORPH=jawOpen:0.8,mouthSmileLeft:0.6,mouthSmileRight:0.6 FRONT=1 node src/render-ortho.mjs rigged.glb face.png
 ```
 
-Run it on a converted model (after the texture steps above), check the renders, then copy it over `apps/web/public/avatars/my-id.glb`. In the app, a rigged character walks in from beside its chair, sits, rests its hands on the table, breathes, follows head tracking (neck 35% / head 65%) and plays camera expressions. Limits: eyes are painted on (blink and squint fold the lids, there is no eyeball rotation), the mouth interior is approximate, and very wide jaw values show faint stretch lines on the neck.
+Run it on a converted model (after the texture steps above), check the renders, then copy it over `apps/web/public/avatars/my-id.glb`. In the app, a rigged character walks in from beside its chair, sits, rests its forearms on the rail with the hands over the felt, breathes, follows head tracking (neck 35% / head 65%) and plays camera expressions. Limits: eyes are painted on (blink and squint fold the lids, there is no eyeball rotation), the mouth interior is approximate, and very wide jaw values show faint stretch lines on the neck.
 
 ## Back office (staff)
 

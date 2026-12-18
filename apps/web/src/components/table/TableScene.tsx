@@ -8,6 +8,7 @@ import { type SeatCount, seatLayout, tableDims } from "@/lib/table/seats";
 import { CameraRig } from "../three/CameraRig";
 import { PostFX } from "../three/PostFX";
 import { SceneCanvas } from "../three/SceneCanvas";
+import { ViewFill } from "../three/ViewFill";
 import { FallbackArena } from "./arenas/FallbackArena";
 import { ManhattanPenthouse } from "./arenas/ManhattanPenthouse";
 import { TheUnderground } from "./arenas/TheUnderground";
@@ -51,6 +52,7 @@ function TableContent(p: TableSceneProps) {
       ) : (
         <FallbackArena arena={p.arena} profile={profile} />
       )}
+      <ViewFill />
       <PokerTable dims={dims} feltColor={p.arena.feltColor} accent={accent} />
       <Seats seats={seats} occupants={p.occupants} accent={accent} detail={profile.avatarDetail}
         hideOwnHead={p.mode === "first"} focusSeat={p.mode === "focus" ? p.focusSeat : null} onFocus={p.onFocus}

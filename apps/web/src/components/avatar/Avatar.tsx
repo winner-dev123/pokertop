@@ -46,7 +46,7 @@ class GlbBoundary extends Component<{ fallback: ReactNode; children: ReactNode }
 export function Avatar({ config, driver, seed, pose = "standing", detail = "high", glanceYaws, hideHead, position, rotationY = 0, onSelect, entrance = false }: AvatarProps) {
   const animator = useMemo(() => new AvatarAnimator(driver, seed), [driver, seed]);
   useEffect(() => {
-    animator.idle.options = { glanceYaws, tablePitch: pose === "seated" ? 0.3 : 0.12 };
+    animator.idle.options = { glanceYaws, tablePitch: pose === "seated" ? 0.2 : 0.12 };
   }, [animator, glanceYaws, pose]);
 
   // Unrigged catalog models are standing statues: they can't sit, so seated views use the procedural body.

@@ -34,6 +34,8 @@ export interface BodyTargets {
   arms: number;
   handL: THREE.Vector3;
   handR: THREE.Vector3;
+  /** 0 = hands continue the forearm, 1 = hands rest along SEAT.handDir (over the rail onto the felt). */
+  handRest: number;
   /** Breathing phase 0..1. */
   breath: number;
 }
@@ -41,7 +43,7 @@ export interface BodyTargets {
 export function createBodyTargets(): BodyTargets {
   return {
     hips: new THREE.Vector3(), yaw: 0, lean: 0, upright: 0, legs: 0, footL: new THREE.Vector3(), footR: new THREE.Vector3(),
-    arms: 0, handL: new THREE.Vector3(), handR: new THREE.Vector3(), breath: 0,
+    arms: 0, handL: new THREE.Vector3(), handR: new THREE.Vector3(), handRest: 0, breath: 0,
   };
 }
 
@@ -190,7 +192,13 @@ export class BodyRig {
         const elbow = solveTwoBone(shoulder, hand, sl.upperArm, sl.foreArm, elbowPole, new THREE.Vector3());
         this.setLocal(`${side}Arm`, `${side}Shoulder`, this.aim(`${side}Arm`, `${side}Shoulder`, `${side}ForeArm`, elbow, armW, q1));
         this.setLocal(`${side}ForeArm`, `${side}Arm`, this.aim(`${side}ForeArm`, `${side}Arm`, `${side}Hand`, hand, armW, q1));
-        this.setLocal(`${side}Hand`, `${side}ForeArm`, I);
+        // Hand: swing from the forearm direction to the resting direction (fingers over the rail).
+        const handDir = v2.set(-s * SEAT.handDir[0], SEAT.handDir[1], SEAT.handDir[2]).normalize().applyQuaternion(yawQ);
+        const fq = this.rq[`${side}ForeArm`];
+        const cur = v1.copy(this.offset[`${side}Hand`]).normalize().applyQuaternion(fq);
+        q2.setFromUnitVectors(cur, handDir);
+        q1.copy(fq).invert().multiply(q2).multiply(fq).slerp(I, 1 - Math.min(armW, targets.handRest));
+        this.setLocal(`${side}Hand`, `${side}ForeArm`, q1);
         // Legs.
         const hip = this.rp.Hips.clone().add(v1.copy(this.offset[`${side}UpLeg`]).applyQuaternion(this.rq.Hips));
         const foot = side === "Left" ? targets.footL : targets.footR;
@@ -203,9 +211,11 @@ export class BodyRig {
         this.setLocal(`${side}Foot`, `${side}Leg`, q1);
       }
     }
-    // Head tracking on top of whatever the body does.
+    // Head tracking on top of whatever the body does. A leaning body would tip the face down to the
+    // felt (and out of the light), so the neck takes back most of the lean.
     q1.set(head[0]!, head[1]!, head[2]!, head[3]!);
     b.Neck.quaternion.copy(I).slerp(q1, 0.35);
+    if (targets) b.Neck.quaternion.premultiply(q2.setFromAxisAngle(v1.set(1, 0, 0), -NECK_COUNTER_LEAN * targets.lean));
     b.Head.quaternion.copy(I).slerp(q1, 0.65);
   }
 }
@@ -216,15 +226,24 @@ export class BodyRig {
 const ease = (t: number) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
 const clamp01 = (t: number) => Math.max(0, Math.min(1, t));
 
-/** Chair/table layout around an avatar's origin (the chair position, facing +Z towards the table). */
+/** Share of the body's forward lean the neck counter-rotates, keeping faces up towards the table. */
+const NECK_COUNTER_LEAN = 0.7;
+
+/**
+ * Chair/table layout around an avatar's origin (the chair position, facing +Z towards the table).
+ * The table's padded rail (TableObjects: a 7.5 cm tube 6 cm outside the felt, top at 0.845 m) is
+ * ~0.44–0.47 m in front of the chair, so wrists rest on top of it and the hands angle down over its
+ * inner edge towards the felt (handDir is for the left hand; x is mirrored for the right).
+ */
 export const SEAT = {
   hipsY: 0.57,
   hipsZ: -0.05,
   standZ: 0.33,
   startX: 0.95,
-  handY: 0.8,
-  handZ: 0.5,
+  handY: 0.885,
+  handZ: 0.47,
   handX: 0.2,
+  handDir: [0.25, -0.6, 0.76],
   lean: 0.2,
 } as const;
 
@@ -257,6 +276,7 @@ export function seatingPose(rig: BodyRig, t: number, breath: number, out: BodyTa
     out.yaw = 0;
     out.lean = 0.05 + SEAT.lean;
     out.arms = 1;
+    out.handRest = 1;
     seatedHands();
     seatedFeet();
     return 1;
@@ -291,6 +311,7 @@ export function seatingPose(rig: BodyRig, t: number, breath: number, out: BodyTa
     out.yaw = -Math.PI / 2;
     out.lean = 0.05;
     out.arms = 0.85;
+    out.handRest = 0;
     relaxed(x, SEAT.standZ, out.yaw, 0.07 * Math.sin((s / stride) * Math.PI * 2));
     return ease(t / ENTRANCE.fade);
   }
@@ -300,6 +321,7 @@ export function seatingPose(rig: BodyRig, t: number, breath: number, out: BodyTa
     out.hips.set(0, standHipsY - 0.02, SEAT.standZ);
     out.lean = 0.05;
     out.arms = 0.85;
+    out.handRest = 0;
     const c = Math.cos(out.yaw), sn = Math.sin(out.yaw);
     // Feet pivot around the stand point.
     out.footL.set(stepW * c, footY + 0.03 * Math.sin(Math.PI * u), SEAT.standZ - stepW * sn - 0.02);
@@ -325,5 +347,6 @@ export function seatingPose(rig: BodyRig, t: number, breath: number, out: BodyTa
   out.handL.lerpVectors(hl, out.handL, ease(a));
   out.handR.lerpVectors(hr, out.handR, ease(a));
   out.arms = 0.85 + 0.15 * ease(a);
+  out.handRest = ease(a);
   return 1;
 }
