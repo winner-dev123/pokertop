@@ -1,6 +1,6 @@
 "use client";
 import { useGLTF } from "@react-three/drei";
-import { useFrame } from "@react-three/fiber";
+import { useFrame, useThree } from "@react-three/fiber";
 import { useMemo } from "react";
 import * as THREE from "three";
 import { clone as cloneSkinned } from "three/examples/jsm/utils/SkeletonUtils.js";
@@ -41,6 +41,7 @@ function findBone(root: THREE.Object3D, patterns: RegExp[]): THREE.Object3D | nu
 export function GlbAvatar({ url, animator, hideHead = false }: { url: string; animator: AvatarAnimator; hideHead?: boolean }) {
   const gltf = useGLTF(url);
   const scene = useMemo(() => cloneSkinned(gltf.scene), [gltf.scene]);
+  const maxAnisotropy = useThree((s) => s.gl.capabilities.getMaxAnisotropy());
 
   const { morphs, bones } = useMemo(() => {
     const morphs: MorphBinding[] = [];
@@ -48,6 +49,13 @@ export function GlbAvatar({ url, animator, hideHead = false }: { url: string; an
       const mesh = o as THREE.Mesh;
       if (mesh.isMesh) {
         mesh.castShadow = true;
+        // Full anisotropic filtering keeps eyes/lips sharp when viewed at an angle.
+        for (const mat of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+          const std = mat as THREE.MeshStandardMaterial;
+          for (const tex of [std.map, std.normalMap, std.roughnessMap, std.emissiveMap]) {
+            if (tex && tex.anisotropy !== maxAnisotropy) { tex.anisotropy = maxAnisotropy; tex.needsUpdate = true; }
+          }
+        }
         if (mesh.morphTargetDictionary && mesh.morphTargetInfluences) {
           const pairs = buildMorphMap(mesh.morphTargetDictionary);
           if (pairs.length) morphs.push({ mesh, pairs });
@@ -61,7 +69,7 @@ export function GlbAvatar({ url, animator, hideHead = false }: { url: string; an
     if (head) bones.push({ bone: head, rest: head.quaternion.clone(), share: neck ? 0.65 : 1 });
     if (hideHead && head) head.scale.setScalar(0.0001);
     return { morphs, bones };
-  }, [scene, hideHead]);
+  }, [scene, hideHead, maxAnisotropy]);
 
   useFrame((_, dt) => {
     animator.update(dt, performance.now());

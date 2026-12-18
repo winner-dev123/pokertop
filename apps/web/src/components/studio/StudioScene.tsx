@@ -52,7 +52,7 @@ function ViewAnimator({ view, baseModel, controls, instant }: { view: StudioView
 export default function StudioScene({ config, view, turntable, reducedMotion, seed }: { config: AvatarConfig; view: StudioView; turntable: boolean; reducedMotion: boolean; seed: string }) {
   const controls = useRef<OrbitControlsImpl | null>(null);
   return (
-    <SceneCanvas label={t("studio.title")} camera={{ position: [0.6, 1.2, 3.9], fov: 32 }}>
+    <SceneCanvas label={t("studio.title")} camera={{ position: [0.6, 1.2, 3.9], fov: 32 }} minDpr={1.75}>
       <color attach="background" args={["#0b0e13"]} />
       <fog attach="fog" args={["#0b0e13", 6, 14]} />
       <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow>

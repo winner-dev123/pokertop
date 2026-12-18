@@ -75,6 +75,19 @@ pnpm --filter @pokertop/asset-pipeline avatar -- --in path/to/model.fbx --out ap
 
 Faces are where mesh reduction shows first, so the converter keeps the head (a sphere around `--head`) at near-full source detail and only reduces the body and clothes, with UV seams locked so the skin texture can't tear. Run once without `--head` to get the output, measure the nose tip (the front-most point of the face), then convert again with it. Typical result: 2.5–4 MB per character. Add an entry to `AVATAR_MODELS` with `face: { x, eyeY, noseZ }` (eye height ≈ nose tip y + 0.04) so the Studio's Face view frames it.
 
+**Sharper eyes, clean teeth (optional, used for the bundled characters).** Meshy textures are 2048 px for the whole body, which leaves only ~5–11 px per cm around the eyes. Before converting, the base color can be AI-upscaled to 4096 px with Real-ESRGAN (`realesr-general-x4v3`, runs on CPU in under a minute), and painted teeth recoloured clean white:
+
+```bash
+# one-time: python -m venv esr-venv && esr-venv/bin/pip install torch spandrel pillow numpy  (CPU build of torch is fine)
+python -I tools/asset-pipeline/src/upscale-texture.py model_texture.png up.png realesr-general-x4v3.pth --size 4096
+node tools/asset-pipeline/src/whiten-teeth.mjs --glb apps/web/public/avatars/my-id.glb --texture up.png --out up-white.png \
+  --mouth <nose x>,<nose y − 0.042>,<nose z − 0.013> --debug teeth-check.png   # check the before/after/mask strip
+pnpm --filter @pokertop/asset-pipeline avatar -- --in path/to/model.fbx --out apps/web/public/avatars/my-id.glb \
+  --head <nose> --base-color up-white.png --color-texture 4096 --sharpen 0
+```
+
+Upscaled detail is reconstructed by the model, not recovered — always compare a close-up before shipping. `whiten-teeth` only touches bright, unsaturated texels in the UV islands around `--mouth` (lips and gums are left alone) and keeps a hint of shading so the smile still has depth; with a closed mouth it leaves the texture unchanged. This raises a character to roughly 5–6 MB.
+
 Set `rigged: true` only for models with a humanoid skeleton (they can then sit at tables and turn their heads), and `faceTracking: true` only if the mesh has ARKit-named blendshapes. Unrigged models show in the Studio and lobby; at tables the player appears with their custom avatar instead.
 
 ## Back office (staff)

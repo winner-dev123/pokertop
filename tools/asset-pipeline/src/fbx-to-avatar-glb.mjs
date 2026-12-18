@@ -11,8 +11,13 @@
  *                     budget, is what keeps faces intact: detailed areas (eyes,
  *                     lips, nose) keep their density, flat areas get reduced.
  *   --height <m>      normalized standing height in metres (default 1.70)
- *   --color-texture <px>  base color (skin/face detail) texture size (default 2048)
- *   --texture <px>    other maps (normal, roughness/metal, emission) (default 1024)
+ *   --color-texture <px>  base color + normal map size (default 2048). These carry
+ *                     the face detail (lashes, eyelids, lips), so keep them at source size.
+ *   --texture <px>    roughness/metal and emission maps (default 1024)
+ *   --base-color <png>  use this base color image instead of <name>.png (e.g. an
+ *                     AI-upscaled version from upscale-texture.py); same UV layout.
+ *   --sharpen <sigma> light unsharp mask on the base color (default 0.6, 0 = off).
+ *                     AI textures give faces few pixels; this keeps them crisp up close.
  *   --yaw <deg>       extra rotation about Y so the model faces +Z (default 0)
  *   --head <x,y,z>    nose-tip position in the output (metres). Triangles in a
  *                     sphere around the head keep (almost) full source detail;
@@ -56,6 +61,8 @@ const { values: args } = parseArgs({
     head: { type: "string" },
     "head-radius": { type: "string", default: "0.16" },
     "min-roughness": { type: "string", default: "0.45" },
+    sharpen: { type: "string", default: "0.6" },
+    "base-color": { type: "string" },
   },
 });
 if (!args.in || !args.out) {
@@ -71,6 +78,7 @@ const minRoughness = Math.round(Math.min(1, Math.max(0, Number(args["min-roughne
 const headTip = args.head ? args.head.split(",").map(Number) : null;
 if (headTip && (headTip.length !== 3 || headTip.some((n) => !Number.isFinite(n)))) throw new Error("--head expects x,y,z");
 const headRadius = Number(args["head-radius"]);
+const sharpenSigma = Number(args.sharpen);
 const yaw = THREE.MathUtils.degToRad(Number(args.yaw));
 
 // ---------------------------------------------------------------------------
@@ -166,15 +174,17 @@ if (headTip && headTris < 1000) console.warn(`warning: only ${headTris} triangle
 
 const stem = join(dirname(args.in), basename(args.in, ".fbx"));
 const find = (suffix) => (existsSync(`${stem}${suffix}.png`) ? `${stem}${suffix}.png` : null);
-const image = async (file) => {
+const image = async (file, { sharpen = false } = {}) => {
   // Re-encode to PNG so mislabelled inputs (e.g. WebP data in a .png) are valid.
-  return { data: await sharp(file).png().toBuffer(), mime: "image/png" };
+  let img = sharp(file);
+  if (sharpen && sharpenSigma > 0) img = img.sharpen({ sigma: sharpenSigma, m1: 0.4, m2: 1.2 });
+  return { data: await img.png().toBuffer(), mime: "image/png" };
 };
 const material = doc.createMaterial(basename(args.in, ".fbx")).setMetallicFactor(0).setRoughnessFactor(0.75);
 
-const baseFile = find("");
+const baseFile = args["base-color"] ?? find("");
 if (baseFile) {
-  const { data, mime } = await image(baseFile);
+  const { data, mime } = await image(baseFile, { sharpen: true });
   material.setBaseColorTexture(doc.createTexture("baseColor").setImage(data).setMimeType(mime));
 }
 const normalFile = find("_normal");
@@ -228,8 +238,9 @@ if (bodyPrim) {
 await doc.transform(
   prune(),
   dedup(),
-  textureCompress({ encoder: sharp, targetFormat: "webp", slots: /^baseColorTexture$/, resize: [colorTexSize, colorTexSize], quality: 90 }),
-  textureCompress({ encoder: sharp, targetFormat: "webp", slots: /^(?!baseColorTexture$)/, resize: [texSize, texSize], quality: 85 }),
+  textureCompress({ encoder: sharp, targetFormat: "webp", slots: /^baseColorTexture$/, resize: [colorTexSize, colorTexSize], quality: 95 }),
+  textureCompress({ encoder: sharp, targetFormat: "webp", slots: /^normalTexture$/, resize: [colorTexSize, colorTexSize], quality: 92 }),
+  textureCompress({ encoder: sharp, targetFormat: "webp", slots: /^(?!baseColorTexture$|normalTexture$)/, resize: [texSize, texSize], quality: 85 }),
 );
 let outTris = 0;
 for (const m of doc.getRoot().listMeshes()) for (const p of m.listPrimitives()) outTris += (p.getIndices()?.getCount() ?? 0) / 3;

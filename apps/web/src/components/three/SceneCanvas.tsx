@@ -21,13 +21,22 @@ export interface SceneCanvasProps {
   camera?: { position: [number, number, number]; fov: number };
   className?: string;
   label: string;
+  /**
+   * Minimum render resolution (device-pixel ratio) on medium/high quality. Close-up
+   * scenes such as the Character Studio supersample on 1x screens so fine facial
+   * detail (lashes, eyelids) stays crisp. Ignored on low quality.
+   */
+  minDpr?: number;
 }
 
 /** Client-only WebGL canvas configured from the graphics quality profile. */
-export function SceneCanvas({ children, camera = { position: [0, 1.6, 4], fov: 40 }, className, label }: SceneCanvasProps) {
+export function SceneCanvas({ children, camera = { position: [0, 1.6, 4], fov: 40 }, className, label, minDpr }: SceneCanvasProps) {
   const quality = useSettings((s) => s.graphics);
   const profile = GRAPHICS_PROFILES[quality];
   const low = quality === "low";
+  const dpr: [number, number] = minDpr && !low
+    ? [Math.max(profile.dpr[0], minDpr), Math.max(profile.dpr[1], minDpr)]
+    : profile.dpr;
   const labels = useSceneLabelRegistry();
   return (
     <div className={className ?? "absolute inset-0"} role="img" aria-label={label}>
@@ -36,7 +45,7 @@ export function SceneCanvas({ children, camera = { position: [0, 1.6, 4], fov: 4
         // Remount on quality change so antialias/shadow-map settings take effect.
         key={quality}
         shadows={profile.shadows}
-        dpr={profile.dpr}
+        dpr={dpr}
         frameloop={low ? "demand" : "always"}
         gl={{ antialias: profile.antialias, powerPreference: "high-performance", stencil: false }}
         camera={{ position: camera.position, fov: camera.fov, near: 0.05, far: 900 }}
