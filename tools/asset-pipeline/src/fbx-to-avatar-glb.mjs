@@ -5,10 +5,22 @@
  *   pnpm --filter @pokertop/asset-pipeline avatar -- --in model.fbx --out apps/web/public/avatars/<id>.glb
  *
  * Options:
- *   --triangles <n>   target triangle budget (default 40000)
+ *   --triangles <n>   upper triangle budget (default 250000)
+ *   --error <e>       max simplification error, relative to model size
+ *                     (default 0.0004 ≈ 0.7 mm on a 1.7 m figure). This, not the
+ *                     budget, is what keeps faces intact: detailed areas (eyes,
+ *                     lips, nose) keep their density, flat areas get reduced.
  *   --height <m>      normalized standing height in metres (default 1.70)
- *   --texture <px>    max texture size (default 1024)
+ *   --color-texture <px>  base color (skin/face detail) texture size (default 2048)
+ *   --texture <px>    other maps (normal, roughness/metal, emission) (default 1024)
  *   --yaw <deg>       extra rotation about Y so the model faces +Z (default 0)
+ *   --head <x,y,z>    nose-tip position in the output (metres). Triangles in a
+ *                     sphere around the head keep (almost) full source detail;
+ *                     only the body/clothes are reduced. Strongly recommended:
+ *                     faces are where reduction is most visible.
+ *   --head-radius <m> radius of that sphere (default 0.16)
+ *   --min-roughness <r>  roughness floor (default 0.45). AI-generated maps are
+ *                     often too glossy, which makes skin look wet/plastic.
  *
  * What it does: reads the mesh with three's FBXLoader (no textures through the
  * loader), bakes the FBX transform, scales to --height with feet on y=0 and the
@@ -25,7 +37,7 @@ import { basename, dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { Document, NodeIO } from "@gltf-transform/core";
 import { EXTMeshoptCompression, EXTTextureWebP, KHRMeshQuantization } from "@gltf-transform/extensions";
-import { dedup, meshopt, prune, simplify, textureCompress, weld } from "@gltf-transform/functions";
+import { dedup, meshopt, prune, simplifyPrimitive, textureCompress, weld } from "@gltf-transform/functions";
 import { MeshoptEncoder, MeshoptSimplifier } from "meshoptimizer";
 import sharp from "sharp";
 import * as THREE from "three";
@@ -35,19 +47,30 @@ const { values: args } = parseArgs({
   options: {
     in: { type: "string" },
     out: { type: "string" },
-    triangles: { type: "string", default: "40000" },
+    triangles: { type: "string", default: "250000" },
+    error: { type: "string", default: "0.0004" },
+    "color-texture": { type: "string", default: "2048" },
     height: { type: "string", default: "1.70" },
     texture: { type: "string", default: "1024" },
     yaw: { type: "string", default: "0" },
+    head: { type: "string" },
+    "head-radius": { type: "string", default: "0.16" },
+    "min-roughness": { type: "string", default: "0.45" },
   },
 });
 if (!args.in || !args.out) {
-  console.error("usage: --in <model.fbx> --out <avatar.glb> [--triangles 40000] [--height 1.70] [--texture 1024] [--yaw 0]");
+  console.error("usage: --in <model.fbx> --out <avatar.glb> [--triangles 250000] [--error 0.0004] [--height 1.70] [--color-texture 2048] [--texture 1024] [--yaw 0]");
   process.exit(1);
 }
 const targetTris = Number(args.triangles);
 const targetHeight = Number(args.height);
 const texSize = Number(args.texture);
+const colorTexSize = Number(args["color-texture"]);
+const maxError = Number(args.error);
+const minRoughness = Math.round(Math.min(1, Math.max(0, Number(args["min-roughness"]))) * 255);
+const headTip = args.head ? args.head.split(",").map(Number) : null;
+if (headTip && (headTip.length !== 3 || headTip.some((n) => !Number.isFinite(n)))) throw new Error("--head expects x,y,z");
+const headRadius = Number(args["head-radius"]);
 const yaw = THREE.MathUtils.degToRad(Number(args.yaw));
 
 // ---------------------------------------------------------------------------
@@ -102,16 +125,44 @@ for (let i = 0; i < pos.length; i += 3) {
 for (let i = 1; i < uv.length; i += 2) uv[i] = 1 - uv[i];
 
 // ---------------------------------------------------------------------------
-// 3. glTF document.
+// 3. glTF document. With --head, triangles are split into a head part (kept at
+//    near-full detail) and the rest (simplified); both share one material.
 const doc = new Document();
 doc.createBuffer();
-const indices = new Uint32Array(vertexCount);
-for (let i = 0; i < vertexCount; i++) indices[i] = i;
-const prim = doc.createPrimitive()
-  .setIndices(doc.createAccessor().setArray(indices))
-  .setAttribute("POSITION", doc.createAccessor().setType("VEC3").setArray(pos))
-  .setAttribute("NORMAL", doc.createAccessor().setType("VEC3").setArray(nrm))
-  .setAttribute("TEXCOORD_0", doc.createAccessor().setType("VEC2").setArray(uv));
+const isHead = (t) => {
+  if (!headTip) return false;
+  // Sphere centred behind/above the nose tip, roughly the middle of the skull.
+  const cx = headTip[0], cy = headTip[1] + 0.03, cz = headTip[2] - 0.09;
+  let mx = 0, my = 0, mz = 0;
+  for (let k = 0; k < 3; k++) { const o = (t * 3 + k) * 3; mx += pos[o]; my += pos[o + 1]; mz += pos[o + 2]; }
+  mx = mx / 3 - cx; my = my / 3 - cy; mz = mz / 3 - cz;
+  return mx * mx + my * my + mz * mz < headRadius * headRadius;
+};
+const triCount = vertexCount / 3;
+const headFlags = new Uint8Array(triCount);
+for (let t = 0; t < triCount; t++) headFlags[t] = isHead(t) ? 1 : 0;
+const makePrim = (flag) => {
+  const tris = [];
+  for (let t = 0; t < triCount; t++) if (headFlags[t] === flag) tris.push(t);
+  if (!tris.length) return null;
+  const P = new Float32Array(tris.length * 9), N = new Float32Array(tris.length * 9), U = new Float32Array(tris.length * 6);
+  tris.forEach((t, i) => {
+    P.set(pos.subarray(t * 9, t * 9 + 9), i * 9);
+    N.set(nrm.subarray(t * 9, t * 9 + 9), i * 9);
+    U.set(uv.subarray(t * 6, t * 6 + 6), i * 6);
+  });
+  const idx = new Uint32Array(tris.length * 3);
+  for (let i = 0; i < idx.length; i++) idx[i] = i;
+  return doc.createPrimitive()
+    .setIndices(doc.createAccessor().setArray(idx))
+    .setAttribute("POSITION", doc.createAccessor().setType("VEC3").setArray(P))
+    .setAttribute("NORMAL", doc.createAccessor().setType("VEC3").setArray(N))
+    .setAttribute("TEXCOORD_0", doc.createAccessor().setType("VEC2").setArray(U));
+};
+const headPrim = makePrim(1);
+const bodyPrim = makePrim(0);
+const headTris = headPrim ? headPrim.getIndices().getCount() / 3 : 0;
+if (headTip && headTris < 1000) console.warn(`warning: only ${headTris} triangles inside --head sphere; check the coordinates`);
 
 const stem = join(dirname(args.in), basename(args.in, ".fbx"));
 const find = (suffix) => (existsSync(`${stem}${suffix}.png`) ? `${stem}${suffix}.png` : null);
@@ -142,7 +193,7 @@ if (roughFile || metalFile) {
     : Buffer.alloc(w * h, fill);
   const [g, b] = await Promise.all([gray(roughFile, 191), gray(metalFile, 0)]);
   const rgb = Buffer.alloc(w * h * 3);
-  for (let i = 0; i < w * h; i++) { rgb[i * 3] = 255; rgb[i * 3 + 1] = g[i]; rgb[i * 3 + 2] = b[i]; }
+  for (let i = 0; i < w * h; i++) { rgb[i * 3] = 255; rgb[i * 3 + 1] = Math.max(g[i], minRoughness); rgb[i * 3 + 2] = b[i]; }
   const data = await sharp(rgb, { raw: { width: w, height: h, channels: 3 } }).png().toBuffer();
   material.setMetallicRoughnessTexture(doc.createTexture("metallicRoughness").setImage(data).setMimeType("image/png"))
     .setMetallicFactor(metalFile ? 1 : 0).setRoughnessFactor(1);
@@ -155,8 +206,8 @@ if (emissionFile) {
     material.setEmissiveTexture(doc.createTexture("emissive").setImage(data).setMimeType(mime)).setEmissiveFactor([1, 1, 1]);
   }
 }
-prim.setMaterial(material);
-const mesh = doc.createMesh("avatar").addPrimitive(prim);
+const mesh = doc.createMesh("avatar");
+for (const p of [headPrim, bodyPrim]) if (p) mesh.addPrimitive(p.setMaterial(material));
 const node = doc.createNode("avatar").setMesh(mesh);
 doc.createScene("scene").addChild(node);
 doc.getRoot().getAsset().generator = "PokerTop asset-pipeline (fbx-to-avatar-glb)";
@@ -165,17 +216,25 @@ doc.getRoot().getAsset().generator = "PokerTop asset-pipeline (fbx-to-avatar-glb
 // 4. Optimize.
 await MeshoptEncoder.ready;
 await MeshoptSimplifier.ready;
-const ratio = Math.min(1, targetTris / srcTris);
+await doc.transform(weld());
+// lockBorder keeps UV-seam vertices (and the head/body cut) in place; without it,
+// seams slide and the face texture tears into mismatched patches.
+if (headPrim) simplifyPrimitive(headPrim, { simplifier: MeshoptSimplifier, ratio: 0, error: 0.00006, lockBorder: true });
+if (bodyPrim) {
+  const bodyTris = bodyPrim.getIndices().getCount() / 3;
+  const ratio = Math.min(1, Math.max(0.01, (targetTris - headTris) / bodyTris));
+  simplifyPrimitive(bodyPrim, { simplifier: MeshoptSimplifier, ratio, error: maxError, lockBorder: true });
+}
 await doc.transform(
-  weld(),
-  simplify({ simplifier: MeshoptSimplifier, ratio, error: 0.01 }),
   prune(),
   dedup(),
-  textureCompress({ encoder: sharp, targetFormat: "webp", resize: [texSize, texSize], quality: 85 }),
+  textureCompress({ encoder: sharp, targetFormat: "webp", slots: /^baseColorTexture$/, resize: [colorTexSize, colorTexSize], quality: 90 }),
+  textureCompress({ encoder: sharp, targetFormat: "webp", slots: /^(?!baseColorTexture$)/, resize: [texSize, texSize], quality: 85 }),
 );
 let outTris = 0;
 for (const m of doc.getRoot().listMeshes()) for (const p of m.listPrimitives()) outTris += (p.getIndices()?.getCount() ?? 0) / 3;
-await doc.transform(meshopt({ encoder: MeshoptEncoder, level: "medium" }));
+// Finer UV quantization than the default (12 bits) so face texels don't shift.
+await doc.transform(meshopt({ encoder: MeshoptEncoder, level: "medium", quantizeTexcoord: 14, quantizeNormal: 10 }));
 
 const io = new NodeIO()
   .registerExtensions([EXTMeshoptCompression, KHRMeshQuantization, EXTTextureWebP])
@@ -188,6 +247,7 @@ console.log(JSON.stringify({
   out: args.out,
   sourceTriangles: Math.round(srcTris),
   triangles: Math.round(outTris),
+  headTrianglesSource: headTris,
   sourceSizeM: { x: +(size.x * scale).toFixed(3), y: targetHeight, z: +(size.z * scale).toFixed(3) },
   bytes: statSync(args.out).size,
   textures: { baseColor: !!baseFile, normal: !!normalFile, roughness: !!roughFile, metallic: !!metalFile, emission: !!emissionFile },

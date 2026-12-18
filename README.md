@@ -68,11 +68,12 @@ Players pick a character in the Character Studio. Models live in `apps/web/publi
 Convert an FBX (e.g. a Meshy AI export, with its `_normal` / `_roughness` / `_metallic` / `_emission` PNGs next to it):
 
 ```bash
-pnpm --filter @pokertop/asset-pipeline avatar -- --in path/to/model.fbx --out apps/web/public/avatars/my-id.glb
-# options: --triangles 40000  --height 1.70  --texture 1024  --yaw 180 (if it faces away)
+pnpm --filter @pokertop/asset-pipeline avatar -- --in path/to/model.fbx --out apps/web/public/avatars/my-id.glb --head 0.01,1.54,0.14
+# --head x,y,z   nose-tip position (metres, in the 1.70 m output). The head keeps full source detail.
+# other options: --triangles 250000  --error 0.0004  --color-texture 2048  --texture 1024  --min-roughness 0.45  --yaw 180
 ```
 
-The converter scales to the given height with feet on the floor, reduces to ~40k triangles, packs PBR maps, converts textures to WebP and applies meshopt compression (typically 0.5–1.2 MB per character). Then add an entry to `AVATAR_MODELS`.
+Faces are where mesh reduction shows first, so the converter keeps the head (a sphere around `--head`) at near-full source detail and only reduces the body and clothes, with UV seams locked so the skin texture can't tear. Run once without `--head` to get the output, measure the nose tip (the front-most point of the face), then convert again with it. Typical result: 2.5–4 MB per character. Add an entry to `AVATAR_MODELS` with `face: { x, eyeY, noseZ }` (eye height ≈ nose tip y + 0.04) so the Studio's Face view frames it.
 
 Set `rigged: true` only for models with a humanoid skeleton (they can then sit at tables and turn their heads), and `faceTracking: true` only if the mesh has ARKit-named blendshapes. Unrigged models show in the Studio and lobby; at tables the player appears with their custom avatar instead.
 
