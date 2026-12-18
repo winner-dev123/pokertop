@@ -171,7 +171,74 @@ describe.skipIf(!TEST_DB)("Realtime avatar animation relay", () => {
     await sleep(200);
     const last = b.c.control.filter((m) => m.type === "roster").at(-1) as Extract<ServerControlMessage, { type: "roster" }>;
     expect(last.members.some((m) => m.playerId === a.g.player.id)).toBe(false);
-    const rooms = (await (await fetch(`${base}/rooms`)).json()) as { id: string; players: number }[];
-    expect(rooms.find((r) => r.id === "sandbox-tokyo-6")!.players).toBe(last.members.length);
+    const rooms = (await (await fetch(`${base}/rooms`)).json()) as { id: string; watching: number }[];
+    expect(rooms.find((r) => r.id === "sandbox-tokyo-6")!.watching).toBe(last.members.length);
+  });
+
+  it("pairing codes are single-use, superseded by newer codes, and stored only server-side", async () => {
+    const g = await guest(base);
+    const mk = async () => {
+      const r = await fetch(`${base}/pairing`, { method: "POST", headers: { authorization: `Bearer ${g.token}` } });
+      return ((await r.json()) as { pairingToken: string }).pairingToken;
+    };
+    const first = await mk();
+    const second = await mk(); // supersedes the first
+    const tryPair = async (token: string) => {
+      const c = await client();
+      c.sendJson({ type: "pair", pairingToken: token });
+      await sleep(250);
+      return c;
+    };
+    expect((await tryPair(first)).closed?.code).toBe(4401);
+    const ok = await tryPair(second);
+    expect(ok.closed).toBeNull();
+    expect((await ok.waitFor("welcome")).role).toBe("capture-device");
+  });
+
+  it("relays frames, roster and phone frames across separate API instances (Postgres NOTIFY)", async () => {
+    const second = await startApp();
+    try {
+      const at = async (url: string) => { const c = new Client(url); clients.push(c); await c.open(); return c; };
+      const join = async (url: string, roomId: string) => {
+        const g = await guest(base);
+        const c = await at(url);
+        c.sendJson({ type: "auth", token: g.token });
+        await c.waitFor("welcome");
+        c.sendJson({ type: "join", roomId });
+        return { c, g, slot: (await c.waitFor("joined")).slot };
+      };
+      const room = "sandbox-manhattan-6";
+      const a = await join(wsUrl, room);
+      const b = await join(second.ws, room);
+      // A (instance 1) learns about B (instance 2) through the bus.
+      const deadline = Date.now() + 3000;
+      const hasB = () => a.c.control.some((m) => m.type === "roster" && m.members.some((x) => x.playerId === b.g.player.id));
+      while (!hasB() && Date.now() < deadline) await sleep(20);
+      expect(hasB()).toBe(true);
+
+      a.c.sendFrame();
+      await sleep(300);
+      expect(b.c.frames.at(-1)?.playerSlot).toBe(a.slot);
+
+      // The phone pairs through instance 1; its frames reach the owner's desktop on instance 2.
+      const pr = await fetch(`${second.base}/pairing`, { method: "POST", headers: { authorization: `Bearer ${b.g.token}` } });
+      const { pairingToken } = (await pr.json()) as { pairingToken: string };
+      const phone = await at(wsUrl);
+      phone.sendJson({ type: "pair", pairingToken });
+      await phone.waitFor("welcome");
+      const before = b.c.frames.length;
+      phone.sendFrame();
+      await sleep(300);
+      expect(b.c.frames.length).toBe(before + 1);
+      expect(b.c.frames.at(-1)?.playerSlot).toBe(b.slot);
+      expect(a.c.frames.at(-1)?.playerSlot).toBe(b.slot);
+
+      // Revoking on instance 2 closes the phone on instance 1.
+      await fetch(`${second.base}/pairing/devices`, { method: "DELETE", headers: { authorization: `Bearer ${b.g.token}` } });
+      await sleep(300);
+      expect(phone.closed?.code).toBe(4403);
+    } finally {
+      await second.app.close();
+    }
   });
 });

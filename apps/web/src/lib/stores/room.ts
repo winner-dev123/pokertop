@@ -12,6 +12,8 @@ interface RoomState {
   facialTrackingAllowed: boolean;
   roster: RosterMember[];
   lastError: { code: string; message: string } | null;
+  /** Latest play-table version announced over the socket (triggers a refetch). */
+  tableVersion: number;
 }
 
 export const initialRoomState: RoomState = {
@@ -23,6 +25,7 @@ export const initialRoomState: RoomState = {
   facialTrackingAllowed: false,
   roster: [],
   lastError: null,
+  tableVersion: 0,
 };
 
 export const useRoom = create<RoomState>()(() => ({ ...initialRoomState }));

@@ -44,7 +44,12 @@ export function cameraShot(mode: CameraMode, seats: readonly SeatPose[], dims: T
       return { position: [head[0] + inward[0] * 1.25, head[1] + 0.12, head[2] + inward[1] * 1.25], target: head, fov: 35 };
     }
     case "cinematic":
-    default:
-      return { position: [0, 2.95, dims.rz + 2.95], target: [0, tableY, -0.3], fov: 42 };
+    default: {
+      // Behind the local player's seat (seat 0 = the classic front view), looking across the table.
+      const len = Math.hypot(me.x, me.z) || 1;
+      const dx = me.x / len, dz = me.z / len;
+      const r = Math.hypot(dims.rx * dx, dims.rz * dz) + 2.95;
+      return { position: [dx * r, 2.95, dz * r], target: [-dx * 0.3, tableY, -dz * 0.3], fov: 42 };
+    }
   }
 }

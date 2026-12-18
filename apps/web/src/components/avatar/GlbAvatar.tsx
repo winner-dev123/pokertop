@@ -1,10 +1,11 @@
 "use client";
 import { useGLTF } from "@react-three/drei";
 import { useFrame, useThree } from "@react-three/fiber";
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { clone as cloneSkinned } from "three/examples/jsm/utils/SkeletonUtils.js";
 import type { AvatarAnimator } from "@/lib/avatar/animator";
+import { BodyRig, ENTRANCE, createBodyTargets, seatingPose } from "@/lib/avatar/bodyRig";
 import { buildMorphMap } from "@/lib/avatar/morphNames";
 
 interface MorphBinding {
@@ -34,21 +35,30 @@ function findBone(root: THREE.Object3D, patterns: RegExp[]): THREE.Object3D | nu
 }
 
 /**
- * Art-pipeline avatar: a GLB with ARKit-named morph targets and a humanoid rig
- * (Blender → GLB). Morph names are matched case-insensitively with common
- * exporter prefixes stripped; head/neck bones receive the tracked head rotation.
+ * Art-pipeline avatar: a GLB with ARKit-named morph targets and a humanoid rig.
+ * Morph names are matched case-insensitively with common exporter prefixes stripped.
+ * Auto-rigged models (rig-avatar.mjs) get a full body controller: seated avatars walk in,
+ * sit down and rest their hands on the table; the tracked head rotation drives neck + head.
+ * Other rigs only receive the head rotation on their head/neck bones.
  */
-export function GlbAvatar({ url, animator, hideHead = false }: { url: string; animator: AvatarAnimator; hideHead?: boolean }) {
+export function GlbAvatar({ url, animator, hideHead = false, pose = "standing", entrance = false }: {
+  url: string; animator: AvatarAnimator; hideHead?: boolean; pose?: "standing" | "seated"; entrance?: boolean;
+}) {
   const gltf = useGLTF(url);
   const scene = useMemo(() => cloneSkinned(gltf.scene), [gltf.scene]);
   const maxAnisotropy = useThree((s) => s.gl.capabilities.getMaxAnisotropy());
 
-  const { morphs, bones } = useMemo(() => {
+  const { morphs, bones, body, materials } = useMemo(() => {
     const morphs: MorphBinding[] = [];
+    const materials: THREE.Material[] = [];
     scene.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (mesh.isMesh) {
         mesh.castShadow = true;
+        // Per-instance materials so one avatar can fade in without affecting the others.
+        mesh.material = Array.isArray(mesh.material) ? mesh.material.map((m) => m.clone()) : mesh.material.clone();
+        materials.push(...(Array.isArray(mesh.material) ? mesh.material : [mesh.material]));
+        if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) mesh.frustumCulled = false; // bounds don't follow the animated pose
         // Full anisotropic filtering keeps eyes/lips sharp when viewed at an angle.
         for (const mat of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
           const std = mat as THREE.MeshStandardMaterial;
@@ -62,14 +72,23 @@ export function GlbAvatar({ url, animator, hideHead = false }: { url: string; an
         }
       }
     });
+    const body = BodyRig.detect(scene);
     const bones: BoneBinding[] = [];
     const neck = findBone(scene, [/^(mixamorig:?)?neck$/i, /neck/i]);
     const head = findBone(scene, [/^(mixamorig:?)?head$/i, /^head/i, /head(?!top|_end|end)/i]);
-    if (neck) bones.push({ bone: neck, rest: neck.quaternion.clone(), share: 0.35 });
-    if (head) bones.push({ bone: head, rest: head.quaternion.clone(), share: neck ? 0.65 : 1 });
+    if (neck && !body) bones.push({ bone: neck, rest: neck.quaternion.clone(), share: 0.35 });
+    if (head && !body) bones.push({ bone: head, rest: head.quaternion.clone(), share: neck ? 0.65 : 1 });
     if (hideHead && head) head.scale.setScalar(0.0001);
-    return { morphs, bones };
+    return { morphs, bones, body, materials };
   }, [scene, hideHead, maxAnisotropy]);
+  const targets = useMemo(() => createBodyTargets(), []);
+  // Seconds since this avatar appeared at its seat (drives the walk-in / sit-down entrance).
+  const clock = useRef(entrance ? 0 : ENTRANCE.armsEnd);
+  const opacity = useRef(-1);
+  useEffect(() => {
+    clock.current = entrance ? 0 : ENTRANCE.armsEnd;
+  }, [entrance, pose]);
+  useEffect(() => () => { for (const m of materials) m.dispose(); }, [materials]);
 
   useFrame((_, dt) => {
     animator.update(dt, performance.now());
@@ -77,6 +96,25 @@ export function GlbAvatar({ url, animator, hideHead = false }: { url: string; an
     for (const { mesh, pairs } of morphs) {
       const inf = mesh.morphTargetInfluences!;
       for (const [mi, ai] of pairs) inf[mi] = bs[ai]!;
+    }
+    if (body) {
+      let alpha = 1;
+      if (pose === "seated") {
+        clock.current += Math.min(dt, 0.1);
+        alpha = seatingPose(body, clock.current, animator.breath, targets);
+        body.apply(targets, animator.headQuat);
+      } else {
+        body.apply(null, animator.headQuat);
+      }
+      if (alpha !== opacity.current) {
+        opacity.current = alpha;
+        for (const m of materials) {
+          m.transparent = alpha < 1;
+          m.opacity = alpha;
+          m.depthWrite = alpha >= 1;
+          m.needsUpdate = true;
+        }
+      }
     }
     q.set(animator.headQuat[0], animator.headQuat[1], animator.headQuat[2], animator.headQuat[3]);
     for (const b of bones) {

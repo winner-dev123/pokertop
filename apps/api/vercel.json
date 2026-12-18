@@ -6,7 +6,7 @@
   "outputDirectory": "public",
   "regions": ["pdx1"],
   "functions": {
-    "api/index.mjs": { "includeFiles": "migrations/**", "maxDuration": 30 }
+    "api/index.mjs": { "includeFiles": "migrations/**", "maxDuration": 300 }
   },
   "rewrites": [{ "source": "/(.*)", "destination": "/api/index" }]
 }

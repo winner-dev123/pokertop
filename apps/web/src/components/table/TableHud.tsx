@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { Brand } from "@/components/shell/Brand";
 import { ResponsibleGamingPanel } from "@/components/shell/ResponsibleGamingPanel";
 import { AccessibilitySettings, GraphicsSettings } from "@/components/shell/SettingsPanel";
@@ -9,30 +9,12 @@ import { Badge, Button, Dot, Modal, Panel, SectionTitle, Segmented, cx } from "@
 import { type MessageKey, t } from "@/i18n";
 import { ApiError } from "@/lib/api/client";
 import { useEvenbeterSession, useResponsibleGaming } from "@/lib/api/hooks";
-import { type Card, cardLabel, isRed } from "@/lib/cards/deck";
 import { isExclusionActive } from "@/lib/responsibleGaming";
 import type { ConnectionState } from "@/lib/realtime/RealtimeClient";
 import { useSession } from "@/lib/stores/session";
 import { CAMERA_MODES, type CameraMode } from "@/lib/table/camera";
 import { REALTIME_ENABLED } from "@/lib/config";
 import { PairingModal } from "./PairingModal";
-
-const SUIT_GLYPH = { s: "♠", h: "♥", d: "♦", c: "♣" } as const;
-
-function HoleCard({ card, demo }: { card: Card | null; demo: boolean }) {
-  if (!card) {
-    return <div aria-hidden className="h-16 w-11 rounded-md border border-dashed border-white/15 bg-white/[0.02] sm:h-20 sm:w-14" />;
-  }
-  return (
-    <div role="img" aria-label={`${cardLabel(card)}${demo ? ` (${t("table.demoLabel")})` : ""}`}
-      className={cx("relative flex h-16 w-11 flex-col items-start rounded-md bg-[#f6f3ec] p-1 font-serif text-sm font-semibold shadow-lg sm:h-20 sm:w-14 sm:text-base",
-        isRed(card.suit) ? "text-[#a3242a]" : "text-[#12161d]")}>
-      <span className="leading-none">{card.rank}</span>
-      <span className="leading-none">{SUIT_GLYPH[card.suit]}</span>
-      <span className="absolute bottom-1 right-1 text-xl leading-none sm:text-2xl">{SUIT_GLYPH[card.suit]}</span>
-    </div>
-  );
-}
 
 export function connectionKey(c: ConnectionState): { key: MessageKey; tone: "on" | "off" | "warn" | "error" } {
   switch (c) {
@@ -53,9 +35,12 @@ export interface TableHudProps {
   connectionDetail: string | null;
   mode: CameraMode;
   onMode: (m: CameraMode) => void;
-  demoActive: boolean;
-  onToggleDemo: () => void;
-  ownCards: [Card, Card] | null;
+  /** e.g. "NL Hold'em · 25/50 play chips"; null when no table state. */
+  stakes: string | null;
+  /** Bottom action bar (play controls). */
+  controls: ReactNode;
+  /** Result of the last hand, shown under the header. */
+  banner: string | null;
   sharingAllowed: boolean;
   online: boolean;
   onLeave: () => void;
@@ -106,10 +91,10 @@ export function TableHud(p: TableHudProps) {
           </span>
         </div>
         <div className="hidden items-center gap-2 text-[11px] text-platinum/60 md:flex">
-          <Badge tone="gold">{t("table.sandbox")}</Badge>
-          <span>{t("table.gameType")}: {t("table.gameTypePending")}</span>
+          <Badge tone="gold">{t("play.badge")}</Badge>
+          <span>{t("table.gameType")}: {t("play.gameType")}</span>
           <span aria-hidden>·</span>
-          <span>{t("table.stakes")}: <span className="font-mono">—</span></span>
+          <span>{t("table.stakes")}: <span className="font-mono">{p.stakes ?? "—"}</span></span>
         </div>
         <div className="ml-auto flex items-center gap-2">
           <WalletChip />
@@ -124,46 +109,24 @@ export function TableHud(p: TableHudProps) {
       {/* Sandbox banner */}
       <div className="pointer-events-auto absolute left-1/2 top-16 z-10 w-[min(92vw,640px)] -translate-x-1/2 sm:top-[4.5rem]">
         <p role="note" className="rounded-full border border-champagne/35 bg-obsidian/70 px-4 py-1.5 text-center text-xs text-champagne backdrop-blur">
-          {t("table.sandboxBanner")}
+          {t("play.banner")}
         </p>
       </div>
 
       {/* Bottom: cards, pot and actions */}
       <section aria-label={t("table.panel")} className="pointer-events-auto absolute inset-x-0 bottom-0 z-20 flex flex-col items-center gap-2 px-3 pb-3 sm:pb-5">
-        <div className="flex items-center gap-3 text-xs text-platinum/70">
-          <span>{t("table.pot")}: <span className="font-mono text-platinum">—</span></span>
-          <span aria-hidden>·</span>
-          <span>{t("table.sidePots")}: <span className="font-mono text-platinum">—</span></span>
+        {p.banner && (
+          <p role="status" aria-live="polite" className="w-fit max-w-[92vw] rounded-full border border-emerald-400/40 bg-obsidian/85 px-4 py-1.5 text-center text-sm text-emerald-200 backdrop-blur">
+            {p.banner}
+          </p>
+        )}
+        {p.controls}
+        <div className="flex items-center gap-2">
+          <Button size="sm" variant="secondary" disabled={!token || excluded || evenbeter.isPending} onClick={playEvenbeter}
+            title={excluded ? t("rg.playBlocked") : t("play.realMoneyHint")}>
+            {evenbeter.isPending ? t("table.evenbeterOpening") : t("table.playEvenbeter")}
+          </Button>
         </div>
-        <Panel className="flex w-full max-w-4xl flex-wrap items-center justify-center gap-3 px-3 py-3 sm:gap-5 sm:px-5">
-          <div className="flex items-center gap-2" aria-label={t("table.yourCards")} role="group">
-            <HoleCard card={p.ownCards?.[0] ?? null} demo={p.demoActive} />
-            <HoleCard card={p.ownCards?.[1] ?? null} demo={p.demoActive} />
-          </div>
-          <div className="flex flex-col gap-2" title={t("table.actionsDisabled")}>
-            <div className="flex gap-2">
-              {(["table.fold", "table.check", "table.call", "table.raise"] as const).map((k) => (
-                <Button key={k} disabled aria-disabled="true" variant={k === "table.raise" ? "primary" : "secondary"} className="min-w-16">{t(k)}</Button>
-              ))}
-            </div>
-            <div className="flex items-center gap-2">
-              <label htmlFor="bet" className="text-[11px] text-platinum/50">{t("table.betAmount")}</label>
-              <input id="bet" type="range" disabled className="flex-1 opacity-40" aria-describedby="actions-disabled" />
-              <span className="font-mono text-xs text-platinum/40">—</span>
-            </div>
-            <p id="actions-disabled" className="sr-only">{t("table.actionsDisabled")}</p>
-          </div>
-          <div className="flex h-12 w-12 items-center justify-center rounded-full border-2 border-white/10 font-mono text-xs text-platinum/40" role="timer" aria-label={t("table.timer")}>—</div>
-          <div className="flex flex-col gap-2">
-            <Button size="sm" variant={p.demoActive ? "primary" : "secondary"} onClick={p.onToggleDemo} aria-pressed={p.demoActive}>
-              {p.demoActive ? t("table.demoDealStop") : t("table.demoDeal")}
-            </Button>
-            <Button size="sm" variant="secondary" disabled={!token || excluded || evenbeter.isPending} onClick={playEvenbeter}
-              title={excluded ? t("rg.playBlocked") : undefined}>
-              {evenbeter.isPending ? t("table.evenbeterOpening") : t("table.playEvenbeter")}
-            </Button>
-          </div>
-        </Panel>
         {excluded && <p role="status" className="text-xs text-champagne">{t("rg.playBlocked")}</p>}
         {evenbeterError && !excluded && <p role="alert" className="text-xs text-champagne">{evenbeterError}</p>}
       </section>

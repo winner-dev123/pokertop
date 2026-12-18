@@ -13,13 +13,16 @@ packages/shared   @pokertop/shared — pure TS, no runtime deps
   one-euro-filter.ts   adaptive smoothing for tracking
   avatar.ts            AvatarConfig schema + sanitizer (untrusted input → rig-safe)
   arenas.ts            arena catalog
+  poker/               pure No-Limit Hold'em engine (immutable JSON state, side pots, evaluator, bots)
+  play-table.ts        HTTP contract for play-chip tables
 
 apps/api          NestJS 12 + PostgreSQL (pg)
   wallet/              ledger + balances (money; no dependency on presentation code)
   evenbeter/           Seamless Wallet callbacks, session launch
   auth/ players/       JWT sessions, player records (guest login is dev-only)
   avatar/              avatar config storage
-  rooms/ realtime/     sandbox rooms, WebSocket animation relay
+  rooms/ realtime/     rooms (stakes), WebSocket animation relay, Postgres NOTIFY bus between instances
+  poker/               play-chip tables: one row-locked Postgres row per table, play_chip_accounts
   pairing/             mobile-camera pairing tokens + device revocation
 
 apps/web          Next.js 16 + React Three Fiber client
@@ -29,7 +32,9 @@ apps/web          Next.js 16 + React Three Fiber client
 
 - **Money path**: `evenbeter/seamless-*` → `wallet/` → Postgres. It imports nothing from realtime, avatar or pairing.
 - **Presentation path**: `realtime/`, `pairing/`, `avatar/`. They never import `wallet/`. Animation frames are validated, stamped and relayed; nothing in them is ever interpreted as a game action.
-- **Gameplay** stays on Evenbeter. The 3D table has no poker authority, so its action buttons stay disabled until a provider table-state API exists.
+- **Real-money gameplay** stays on Evenbeter ("Play on Evenbeter" opens its client).
+- **Play-chip gameplay** is server-authoritative in `poker/`: free chips with no cash value, kept in `play_chip_accounts` and `poker_tables`. It imports nothing from `wallet/` or `evenbeter/`, and nothing in the money path reads it; play chips can never become wallet balance. Hole cards are filtered per viewer (`publicView`) and the undealt deck never leaves the server. Shuffles use the OS CSPRNG.
+- Face data never influences gameplay or bots: nothing in `poker/` reads animation frames.
 
 ## Money invariants (enforced in layers)
 
@@ -54,12 +59,20 @@ apps/web          Next.js 16 + React Three Fiber client
   - Token-bucket rate limit (35/s, burst 10) per connection.
   - Backpressure: a backed-up receiver gets frames dropped, not queued (latest state wins).
   - Room policy `facialTrackingAllowed=false` (standardized-expression mode for competitive play) and per-player sharing opt-out both mean frames are never forwarded to others.
-  - Heartbeat ping every 15 s; dead peers are terminated and their seats freed.
+  - Heartbeat ping every 15 s; dead peers are terminated and their presence removed.
+  - The slot is a per-room stream id, not a chair: clients map slot → playerId (roster) → seat (play table).
 - Paired phone: single-use, 2-minute token stored as a SHA-256 hash, publish-only, revocable (`DELETE /api/pairing/devices`). Frames go to the owner, and to the room if sharing is allowed. **Video never leaves the phone.**
 
-## Scaling notes (not yet needed)
+## Multi-instance (Vercel Functions)
 
-Pairing tokens, the player→connection map and room membership are in-process. Before running more than one API instance, move them to Redis (pairing: `SET NX PX` + `GETDEL`; rooms: pub/sub fan-out or sticky routing by room). WebRTC DataChannels can replace WS fan-out for lower latency later; the frame codec is transport-agnostic.
+The API runs as one Vercel Function that exports an `http.Server`, so the platform hands it both HTTP requests and WebSocket upgrades. Each socket is pinned to one instance for at most 300 s (the client reconnects and re-joins automatically), and instances share no memory, so:
+
+- **Presence** lives in `realtime_presence` (room, stream slot, player, sharing, connection id, heartbeat). Rows unseen for 60 s are ignored and swept. A reconnect takes over the player's row.
+- **Fan-out** goes through Postgres `LISTEN/NOTIFY` on channel `pokertop_rt` (`realtime.bus.ts`): animation frames (base64), roster changes, paired-device revocation, "signed in elsewhere" and play-table changes. Frames are delivered locally first; receivers skip their own instance's echoes. LISTEN needs a direct connection: `DATABASE_URL_UNPOOLED`, or for Neon the pooled host with `-pooler` removed.
+- **Pairing codes** are rows in `pairing_tokens` (SHA-256 only, consumed with `DELETE … RETURNING`).
+- **Play tables** have no background ticker. Every read or action locks the table row and "catches up to now": bot turns (0.9–2.6 s think time), action timeouts (20 s; two in a row sits a player out), the next deal (3.5 s, 7 s after a showdown, 4.5 s while a new player walks to their chair), bots joining/leaving (one chair always kept free), and standing up players who stopped polling for 45 s (chips back to their balance). Clients poll every second while watching and refetch immediately on the socket's `table` message.
+
+WebRTC DataChannels can replace WS fan-out for lower latency later; the frame codec is transport-agnostic.
 
 ## Privacy
 

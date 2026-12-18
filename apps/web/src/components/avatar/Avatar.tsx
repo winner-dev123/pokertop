@@ -21,6 +21,8 @@ export interface AvatarProps {
   rotationY?: number;
   onSelect?: () => void;
   label?: string;
+  /** Play the walk-in / sit-down entrance (seated, auto-rigged models). */
+  entrance?: boolean;
 }
 
 class GlbBoundary extends Component<{ fallback: ReactNode; children: ReactNode }, { failed: boolean }> {
@@ -41,7 +43,7 @@ class GlbBoundary extends Component<{ fallback: ReactNode; children: ReactNode }
  * `config.baseModel` is set (falls back on load failure), otherwise the
  * procedural preview avatar. Animation is driven by a mutable AvatarDriver.
  */
-export function Avatar({ config, driver, seed, pose = "standing", detail = "high", glanceYaws, hideHead, position, rotationY = 0, onSelect }: AvatarProps) {
+export function Avatar({ config, driver, seed, pose = "standing", detail = "high", glanceYaws, hideHead, position, rotationY = 0, onSelect, entrance = false }: AvatarProps) {
   const animator = useMemo(() => new AvatarAnimator(driver, seed), [driver, seed]);
   useEffect(() => {
     animator.idle.options = { glanceYaws, tablePitch: pose === "seated" ? 0.3 : 0.12 };
@@ -69,7 +71,7 @@ export function Avatar({ config, driver, seed, pose = "standing", detail = "high
       {useModel ? (
         <GlbBoundary fallback={procedural}>
           <Suspense fallback={procedural}>
-            <GlbAvatar url={`/avatars/${config.baseModel}.glb`} animator={animator} hideHead={hideHead} />
+            <GlbAvatar url={`/avatars/${config.baseModel}.glb`} animator={animator} hideHead={hideHead} pose={pose} entrance={entrance} />
           </Suspense>
         </GlbBoundary>
       ) : (

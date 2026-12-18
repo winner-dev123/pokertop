@@ -166,4 +166,6 @@ export type ServerControlMessage =
   | { type: "welcome"; playerId: string; role: "player" | "capture-device" }
   | { type: "joined"; roomId: string; slot: number; facialTrackingAllowed: boolean }
   | { type: "roster"; roomId: string; members: RosterMember[] }
+  /** The play-chip table in this room changed; fetch the new view over HTTP (views are per-viewer). */
+  | { type: "table"; roomId: string; version: number }
   | { type: "error"; code: string; message: string };

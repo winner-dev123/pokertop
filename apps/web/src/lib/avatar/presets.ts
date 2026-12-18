@@ -1,4 +1,4 @@
-import { type AvatarConfig, DEFAULT_AVATAR, sanitizeAvatarConfig } from "@pokertop/shared";
+import { AVATAR_MODELS, type AvatarConfig, DEFAULT_AVATAR, sanitizeAvatarConfig } from "@pokertop/shared";
 import { seededRng } from "../rng";
 
 export const SKIN_TONES = ["#f3d7c4", "#e8bc9c", "#d7a27e", "#c68e6a", "#a8704e", "#875538", "#633b26", "#45281a"];
@@ -48,4 +48,17 @@ export function standInAvatar(playerId: string): AvatarConfig {
     eyeColor: pick(EYE_COLORS),
     freckles: r() < 0.2 ? 0.4 + r() * 0.5 : 0,
   });
+}
+
+/**
+ * Look for a play-table bot: one of the rigged catalog characters (so bots walk in, sit and emote
+ * like everyone else). Bot ids end in a running number, so consecutive bots get different models.
+ */
+export function botAvatar(botId: string): AvatarConfig {
+  const n = Number(botId.slice(botId.lastIndexOf(":") + 1)); // NaN for player UUIDs → hash only
+  const rigged = AVATAR_MODELS.filter((m) => m.rigged);
+  const r = seededRng(botId);
+  const offset = Math.floor(r() * rigged.length);
+  const model = rigged[((Number.isFinite(n) ? n : 0) + offset) % rigged.length]!;
+  return sanitizeAvatarConfig({ ...standInAvatar(botId), baseModel: model.id });
 }

@@ -1,3 +1,4 @@
+import type { PlayTableStakes } from "@pokertop/shared";
 import type { AvatarConfig } from "@pokertop/shared";
 import type { Player } from "../stores/session";
 
@@ -28,8 +29,12 @@ export interface Room {
   arenaId: string;
   name: string;
   maxSeats: 6 | 9;
+  /** Seated at the play-chip table (bots included). */
   players: number;
+  humans: number;
+  watching: number;
   facialTrackingAllowed: boolean;
+  stakes: PlayTableStakes;
 }
 
 export interface PairingResponse {

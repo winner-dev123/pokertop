@@ -1,7 +1,6 @@
 "use client";
-import type { ArenaDefinition } from "@pokertop/shared";
+import type { ArenaDefinition, PokerTableView } from "@pokertop/shared";
 import { useMemo } from "react";
-import type { Card } from "@/lib/cards/deck";
 import { GRAPHICS_PROFILES } from "@/lib/graphics";
 import { useSettings } from "@/lib/stores/settings";
 import { type CameraMode, cameraShot } from "@/lib/table/camera";
@@ -12,7 +11,7 @@ import { SceneCanvas } from "../three/SceneCanvas";
 import { FallbackArena } from "./arenas/FallbackArena";
 import { ManhattanPenthouse } from "./arenas/ManhattanPenthouse";
 import { TheUnderground } from "./arenas/TheUnderground";
-import { DemoDeal } from "./DemoDeal";
+import { LiveTable } from "./LiveTable";
 import { type SeatOccupant, Seats } from "./Seats";
 import { PokerTable } from "./TableObjects";
 
@@ -26,8 +25,11 @@ export interface TableSceneProps {
   mode: CameraMode;
   focusSeat: number | null;
   onFocus: (seat: number) => void;
-  demo: { active: boolean; cycle: number };
-  onOwnCards: (cards: [Card, Card] | null) => void;
+  /** Live play-chip hand (null = no table state, e.g. offline preview). */
+  table: PokerTableView | null;
+  /** Seat the camera belongs to (your seat, or 0 while watching). */
+  mySeat: number;
+  onSit?: (seat: number) => void;
   reducedMotion: boolean;
 }
 
@@ -36,10 +38,9 @@ function TableContent(p: TableSceneProps) {
   const profile = GRAPHICS_PROFILES[quality];
   const dims = useMemo(() => tableDims(p.maxSeats), [p.maxSeats]);
   const seats = useMemo(() => seatLayout(p.maxSeats, dims), [p.maxSeats, dims]);
-  const shot = useMemo(() => cameraShot(p.mode, seats, dims, 0, p.focusSeat), [p.mode, seats, dims, p.focusSeat]);
+  const shot = useMemo(() => cameraShot(p.mode, seats, dims, p.mySeat, p.focusSeat), [p.mode, seats, dims, p.mySeat, p.focusSeat]);
   const animate = !p.reducedMotion;
   const { key, accent, ambient } = p.arena.lighting;
-  const occupiedSeats = useMemo(() => p.occupants.map((o) => o.seat).sort((a, b) => a - b), [p.occupants]);
 
   return (
     <>
@@ -52,11 +53,9 @@ function TableContent(p: TableSceneProps) {
       )}
       <PokerTable dims={dims} feltColor={p.arena.feltColor} accent={accent} />
       <Seats seats={seats} occupants={p.occupants} accent={accent} detail={profile.avatarDetail}
-        hideOwnHead={p.mode === "first"} focusSeat={p.mode === "focus" ? p.focusSeat : null} onFocus={p.onFocus} />
-      {p.demo.active && (
-        <DemoDeal seats={seats} occupied={occupiedSeats.length ? occupiedSeats : [0]} dims={dims}
-          instant={p.reducedMotion} cycle={p.demo.cycle} onOwnCards={p.onOwnCards} />
-      )}
+        hideOwnHead={p.mode === "first"} focusSeat={p.mode === "focus" ? p.focusSeat : null} onFocus={p.onFocus}
+        onSit={p.onSit} actionTimeoutMs={p.table?.config.actionTimeoutMs} />
+      {p.table && <LiveTable view={p.table} seats={seats} dims={dims} instant={p.reducedMotion} />}
       <CameraRig shot={shot} instant={p.reducedMotion} sway={p.mode === "cinematic" ? 0.5 : 0} parallax={p.mode === "cinematic" ? 0.25 : 0} />
       <PostFX />
     </>

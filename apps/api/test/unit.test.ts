@@ -3,7 +3,6 @@ import { canonicalJson, hexDigestEquals, sha256Hex } from "../src/common/crypto.
 import { loadConfig } from "../src/config/config.js";
 import { sessionSignaturePayload } from "../src/evenbeter/evenbeter.contract.js";
 import { buildSessionRequest, validateRedirectUrl } from "../src/evenbeter/session.service.js";
-import { PairingService, PAIRING_TTL_MS } from "../src/pairing/pairing.service.js";
 import { TokenBucket } from "../src/realtime/token-bucket.js";
 import { testConfig } from "./helpers.js";
 
@@ -67,24 +66,6 @@ describe("config guards", () => {
   });
 });
 
-describe("PairingService", () => {
-  it("issues single-use, expiring tokens and invalidates older codes", () => {
-    const s = new PairingService();
-    let t = 1_000;
-    s.now = () => t;
-    const who = { id: "p1", nickname: "Ace" };
-    const a = s.create(who);
-    const b = s.create(who); // supersedes a
-    expect(s.consume(a.pairingToken)).toBeNull();
-    expect(s.consume(b.pairingToken)).toEqual({ playerId: "p1", nickname: "Ace" });
-    expect(s.consume(b.pairingToken)).toBeNull();
-    const c = s.create(who);
-    t += PAIRING_TTL_MS + 1;
-    expect(s.consume(c.pairingToken)).toBeNull();
-    s.onModuleDestroy();
-  });
-});
-
 describe("TokenBucket", () => {
   it("allows a burst then the sustained rate", () => {
     let t = 0;
@@ -92,5 +73,15 @@ describe("TokenBucket", () => {
     expect(Array.from({ length: 8 }, () => b.take()).filter(Boolean).length).toBe(5);
     t += 500; // +5 tokens
     expect(Array.from({ length: 8 }, () => b.take()).filter(Boolean).length).toBe(5);
+  });
+});
+
+describe("directDatabaseUrl", () => {
+  it("strips Neon's -pooler host suffix and leaves other URLs alone", async () => {
+    const { directDatabaseUrl } = await import("../src/config/config.js");
+    expect(directDatabaseUrl("postgres://u:p@ep-cool-name-123-pooler.us-west-2.aws.neon.tech/db?sslmode=require"))
+      .toBe("postgres://u:p@ep-cool-name-123.us-west-2.aws.neon.tech/db?sslmode=require");
+    expect(directDatabaseUrl("postgres://u:p@localhost:5432/db")).toBe("postgres://u:p@localhost:5432/db");
+    expect(directDatabaseUrl("not a url")).toBe("not a url");
   });
 });

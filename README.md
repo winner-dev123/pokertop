@@ -51,13 +51,13 @@ Both apps run on Vercel (team `winner-dev123s-projects`), connected to this GitH
 
 | | Project | URL | Settings |
 |---|---|---|---|
-| Web | `pokertop` (root `apps/web`) | https://pokertop-pink.vercel.app | `apps/web/vercel.json`; env `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_REALTIME=off` (build-time) |
-| API | `pokertop-api` (root `apps/api`) | https://pokertop-api.vercel.app | `apps/api/vercel.json`; one Vercel Function (`api/index.mjs` → `src/serverless.ts`) |
+| Web | `pokertop` (root `apps/web`) | https://pokertop-pink.vercel.app | `apps/web/vercel.json`; env `NEXT_PUBLIC_API_URL` (build-time) |
+| API | `pokertop-api` (root `apps/api`) | https://pokertop-api.vercel.app | `apps/api/vercel.json`; one Vercel Function (`api/index.mjs` → `src/serverless.ts`, an `http.Server` that also accepts the `/realtime` WebSocket; max 300 s per connection) |
 | Database | Neon Postgres `pokertop-db` (free, Vercel Marketplace, us-west-2) | — | `DATABASE_URL` on the API project |
 
 API env (Vercel, production): `NODE_ENV=production`, `NODEJS_HELPERS=0` (keeps the raw request body for signature checks), `DATABASE_URL`, `AUTH_JWT_SECRET`, `TRUST_PROXY=true`, `WEB_ORIGIN` / `PUBLIC_WEB_URL` = the web URL. Migrations run automatically when an instance starts.
 
-**Limits of the serverless API:** the `/realtime` WebSocket (avatar sync between players, phone camera pairing) can't run on Vercel Functions, so the web app is built with `NEXT_PUBLIC_REALTIME=off` and tables run in offline/demo mode. Rate limits are per instance. To get live features, run the API as a long-running server: `render.yaml` is a ready Render Blueprint (Render requires a card on file, even for free services); then set `NEXT_PUBLIC_API_URL` to it and remove `NEXT_PUBLIC_REALTIME`.
+**Realtime on serverless:** WebSockets run on the Vercel Function itself. Connections last up to 300 s and the client reconnects transparently; presence, pairing codes and play tables are in Postgres and instances relay to each other with `LISTEN/NOTIFY` (see `docs/ARCHITECTURE.md`). `DATABASE_URL_UNPOOLED` (optional) sets the direct connection used for LISTEN; with Neon it is derived from `DATABASE_URL` by dropping `-pooler` from the host. Rate limits are per instance. `NEXT_PUBLIC_REALTIME=off` on the web build turns live features off.
 
 Optional `SMTP_URL` + `MAIL_FROM` on the API enable password-reset emails; without them the API runs and simply doesn't send email.
 
@@ -104,6 +104,19 @@ pnpm --filter @pokertop/asset-pipeline avatar -- --in path/to/model.fbx --out ap
 
 Set `rigged: true` only for models with a humanoid skeleton (they can then sit at tables and turn their heads), and `faceTracking: true` only if the mesh has ARKit-named blendshapes. Unrigged models show in the Studio and lobby; at tables the player appears with their custom avatar instead.
 
+### Auto-rig: skeleton + ARKit expressions
+
+The source characters are static meshes, so `rig-avatar` adds what tables and face capture need: a 22-bone humanoid skeleton (Mixamo names) with skin weights, and 43 ARKit-named expression shapes on a separate face mesh (jaw/mouth/lips with a cut lip seam, mouth interior and teeth; eyes, brows, cheeks, nose). It works from 2D landmarks in `tools/asset-pipeline/rigs/<id>.json` (see `rigs/README.md` for how they are made):
+
+```bash
+cd tools/asset-pipeline
+node --max-old-space-size=8192 src/rig-avatar.mjs --in ../../apps/web/public/avatars/my-id.glb --rig rigs/my-id.json --out rigged.glb
+node src/render-ortho.mjs rigged.glb check.png                                   # body, front + side
+FACE=0.01,1.55 MORPH=jawOpen:0.8,mouthSmileLeft:0.6,mouthSmileRight:0.6 FRONT=1 node src/render-ortho.mjs rigged.glb face.png
+```
+
+Run it on a converted model (after the texture steps above), check the renders, then copy it over `apps/web/public/avatars/my-id.glb`. In the app, a rigged character walks in from beside its chair, sits, rests its hands on the table, breathes, follows head tracking (neck 35% / head 65%) and plays camera expressions. Limits: eyes are painted on (blink and squint fold the lids, there is no eyeball rotation), the mouth interior is approximate, and very wide jaw values show faint stretch lines on the neck.
+
 ## Back office (staff)
 
 `/admin` in the web app, backed by `/api/admin/*`. Visible only to players holding a staff role; the lobby shows a "Back office" link for them.
@@ -135,7 +148,7 @@ Rules enforced by the API (and covered by tests):
 | Path | What |
 |---|---|
 | `packages/shared` | Contracts shared by client and server: money, blendshapes, binary animation protocol, One Euro filter, avatar schema, arenas |
-| `apps/api` | NestJS API: wallet + ledger, Evenbeter Seamless Wallet + session launch, auth, avatars, rooms, realtime relay, mobile pairing |
+| `apps/api` | NestJS API: wallet + ledger, Evenbeter Seamless Wallet + session launch, auth, avatars, rooms, realtime relay, mobile pairing, play-chip Hold'em tables |
 | `apps/web` | Next.js + React Three Fiber client: lobby, character studio, 3D table, face tracking, mobile capture page |
 | `docs/ARCHITECTURE.md` | Boundaries, money invariants, realtime protocol, privacy |
 | `docs/EVENBETER.md` | Integration status and the questions to resolve with Evenbeter |
@@ -148,9 +161,9 @@ Rules enforced by the API (and covered by tests):
 | Wallet + ledger | Evenbeter Seamless Wallet callbacks (signatures, idempotency, rollback rules), append-only ledger, scheduled reconciliation |
 | Responsible gaming | Rolling stake limits (tighten now, loosen after 24 h), cool-off/self-exclusion; payouts never blocked |
 | Evenbeter session launch | Implemented; signature canonicalization and response shape **unconfirmed** (see `docs/EVENBETER.md`) |
-| 3D client | Lobby, character studio, sandbox table (Manhattan Penthouse, The Underground, fallback for other arenas), 5 camera modes, quality settings |
-| Face capture | On-device MediaPipe tracking, One Euro smoothing, calibration, phone pairing by QR. **Not yet tested with a real camera/phone** |
-| Avatars | Procedural stand-in only. Realistic digital humans need licensed GLB assets with ARKit blendshapes |
-| Poker gameplay in 3D | Sandbox only: action buttons are disabled until Evenbeter provides a table-state API. Real play opens the Evenbeter client |
+| 3D client | Lobby, character studio, live play-chip table (Manhattan Penthouse, The Underground, fallback for other arenas): players and bots walk in and sit, real cards/chips/pot/dealer button, 5 camera modes (cinematic follows your seat), quality settings |
+| Face capture | On-device MediaPipe tracking, One Euro smoothing, calibration, phone pairing by QR; expressions and head turns stream to everyone at the table (per-player opt-out; off in standardized-expression rooms). Verified end to end with synthetic frames across two API instances. **Not yet tested with a real camera/phone** |
+| Avatars | 7 realistic characters, auto-rigged with skeleton + 43 ARKit expressions; bots and players without a saved look get one of them. Procedural avatar as fallback |
+| Poker gameplay in 3D | Play-chip No-Limit Hold'em, server-authoritative: sit with a buy-in, fold/check/call/bet/raise/all-in with sizing presets and a 20 s clock, side pots, showdown, bots in empty chairs, sit out / top up / stand up. Free play chips (25,000 start, hourly refill below 5,000) are separate from the wallet. Real-money play opens the Evenbeter client |
 | Back office | Staff roles (CLI-granted), player search/detail, suspend/reactivate/close, audited idempotent balance adjustments, global audit log, ledger check |
-| Not started | Payments (deposit/withdrawal), KYC, staff two-factor sign-in, tournaments, friends, rankings, chat/voice, notifications, Redis for multi-instance |
+| Not started | Payments (deposit/withdrawal), KYC, staff two-factor sign-in, tournaments, friends, rankings, chat/voice, notifications |

@@ -5,3 +5,5 @@ export * from "./one-euro-filter.js";
 export * from "./avatar.js";
 export * from "./avatar-models.js";
 export * from "./arenas.js";
+export * from "./poker/index.js";
+export * from "./play-table.js";

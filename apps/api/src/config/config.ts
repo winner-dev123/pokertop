@@ -14,6 +14,8 @@ const EnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   DATABASE_URL: z.string().min(1),
+  /** Direct (non-pooled) connection for LISTEN/NOTIFY; transaction-mode poolers drop LISTEN. Defaults to DATABASE_URL. */
+  DATABASE_URL_UNPOOLED: z.string().optional().default(""),
   WEB_ORIGIN: z.string().url().default("http://localhost:3000"),
   PUBLIC_WEB_URL: z.string().url().default("http://localhost:3000"),
   TRUST_PROXY: bool,
@@ -41,6 +43,7 @@ export interface AppConfig {
   env: "development" | "test" | "production";
   port: number;
   databaseUrl: string;
+  databaseUrlUnpooled: string;
   webOrigin: string;
   publicWebUrl: string;
   trustProxy: boolean;
@@ -92,6 +95,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     env: e.NODE_ENV,
     port: e.PORT,
     databaseUrl: e.DATABASE_URL,
+    databaseUrlUnpooled: e.DATABASE_URL_UNPOOLED || directDatabaseUrl(e.DATABASE_URL),
     webOrigin: e.WEB_ORIGIN.replace(/\/$/, ""),
     publicWebUrl: e.PUBLIC_WEB_URL.replace(/\/$/, ""),
     trustProxy: e.TRUST_PROXY,
@@ -119,4 +123,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       walletConfigured: Boolean(e.EVENBETER_SEAMLESS_KEY),
     },
   };
+}
+
+/**
+ * LISTEN/NOTIFY needs a session connection, which transaction-mode poolers don't provide. Neon
+ * names its pooled endpoint "<endpoint>-pooler.<region>…"; the direct endpoint is the same host
+ * without "-pooler". Other URLs are returned unchanged.
+ */
+export function directDatabaseUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    if (!u.hostname.endsWith(".neon.tech") || !u.hostname.includes("-pooler.")) return url;
+    u.hostname = u.hostname.replace("-pooler.", ".");
+    return u.toString();
+  } catch {
+    return url;
+  }
 }

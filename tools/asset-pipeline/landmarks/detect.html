@@ -1,0 +1,11 @@
+<!doctype html><html><body><script type="module">
+import { PoseLandmarker, FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.4.0/vision_bundle.mjs";
+const fs = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.4.0/wasm");
+const pose = await PoseLandmarker.createFromOptions(fs, { baseOptions: { modelAssetPath: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_heavy/float16/1/pose_landmarker_heavy.task", delegate: "CPU" }, runningMode: "IMAGE", numPoses: 1 });
+const face = await FaceLandmarker.createFromOptions(fs, { baseOptions: { modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task", delegate: "CPU" }, runningMode: "IMAGE", numFaces: 1 });
+window.runPose = async (names) => { const out = {}; for (const n of names) { const img = new Image(); img.src = `./${n}.png?${Date.now()}`; await img.decode();
+  const r = pose.detect(img); out[n] = { w: img.naturalWidth, h: img.naturalHeight, lm: r.landmarks[0]?.map((p) => [p.x, p.y, p.visibility]) ?? null }; } return out; };
+window.runFace = async (names) => { const out = {}; for (const n of names) { const img = new Image(); img.src = `./${n}.png?${Date.now()}`; await img.decode();
+  const r = face.detect(img); out[n] = { w: img.naturalWidth, h: img.naturalHeight, lm: r.faceLandmarks[0]?.map((p) => [p.x, p.y]) ?? null }; } return out; };
+window.ready = true;
+</script></body></html>

@@ -68,6 +68,9 @@ function createClient(token: string): RealtimeClient {
           useRoom.setState({ roster: msg.members });
           break;
         }
+        case "table":
+          if (msg.roomId === useRoom.getState().roomId) useRoom.setState({ tableVersion: msg.version });
+          break;
         case "error":
           useRoom.setState({ lastError: { code: msg.code, message: msg.message } });
           break;

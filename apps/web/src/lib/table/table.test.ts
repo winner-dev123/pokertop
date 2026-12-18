@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { mulberry32 } from "../rng";
 import { cameraShot, CAMERA_MODES } from "./camera";
 import { CHIP_SET, breakdownChips, stackChips } from "./chips";
-import { buildDemoDeal } from "./demoDeal";
 import { seatForSlot, seatLayout, tableDims } from "./seats";
 
 describe("seat layout", () => {
@@ -54,14 +53,24 @@ describe("chips", () => {
   });
 });
 
-describe("demo deal", () => {
-  it("deals unique cards on an ordered timeline", () => {
-    const d = buildDemoDeal([0, 2, 4], mulberry32(1));
-    const all = [...[...d.holes.values()].flat(), ...d.board].map((c) => c.rank + c.suit);
-    expect(all).toHaveLength(11);
-    expect(new Set(all).size).toBe(11);
-    const times = d.events.map((e) => e.t);
-    expect([...times].sort((a, b) => a - b)).toEqual(times);
-    expect(d.duration).toBeGreaterThan(times[times.length - 1]!);
+describe("play cards", () => {
+  it("converts engine cards to renderer cards", async () => {
+    const { toCard } = await import("../play/cards");
+    expect(toCard("Th")).toEqual({ rank: "10", suit: "h" });
+    expect(toCard("As")).toEqual({ rank: "A", suit: "s" });
+    expect(toCard("2c")).toEqual({ rank: "2", suit: "c" });
+  });
+});
+
+describe("cinematic camera", () => {
+  it("sits behind the local player's seat", () => {
+    const dims = tableDims(6);
+    const seats = seatLayout(6, dims);
+    for (const s of seats) {
+      const shot = cameraShot("cinematic", seats, dims, s.index);
+      // Camera is on the same side of the table as the seat, further out.
+      expect(shot.position[0] * s.x + shot.position[2] * s.z).toBeGreaterThan(0);
+      expect(Math.hypot(shot.position[0], shot.position[2])).toBeGreaterThan(Math.hypot(s.x, s.z));
+    }
   });
 });

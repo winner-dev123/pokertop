@@ -6,6 +6,8 @@ export interface ChipDenomination {
 
 /** Cosmetic chip set. Values are abstract chip units — not money. */
 export const CHIP_SET: readonly ChipDenomination[] = [
+  { value: 25000, color: "#38c8e8", stripe: "#0b0e13" },
+  { value: 5000, color: "#e9edf2", stripe: "#14634e" },
   { value: 1000, color: "#c9a96e", stripe: "#0b0e13" },
   { value: 500, color: "#4b2a6b", stripe: "#e9edf2" },
   { value: 100, color: "#15181e", stripe: "#c9a96e" },
