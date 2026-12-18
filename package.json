@@ -1,0 +1,15 @@
+{
+  "name": "pokertop",
+  "private": true,
+  "packageManager": "pnpm@12.23.0",
+  "scripts": {
+    "dev:api": "pnpm --filter @pokertop/api dev",
+    "dev:web": "pnpm --filter @pokertop/web dev",
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

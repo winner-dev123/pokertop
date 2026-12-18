@@ -1,0 +1,18 @@
+# Local development dependencies. The API and web app run on the host (pnpm dev:*).
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: pokertop
+      POSTGRES_PASSWORD: pokertop
+      POSTGRES_DB: pokertop
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pokertop"]
+      interval: 5s
+      retries: 10
+volumes:
+  pgdata:

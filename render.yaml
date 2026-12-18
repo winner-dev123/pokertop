@@ -1,0 +1,44 @@
+# Render Blueprint: PokerTop API (NestJS, incl. the /realtime WebSocket) + PostgreSQL.
+# The web app is deployed separately on Vercel (apps/web/vercel.json).
+services:
+  - type: web
+    name: pokertop-api
+    runtime: node
+    plan: free
+    region: oregon
+    buildCommand: >-
+      npm install -g pnpm@12.23.0 &&
+      NODE_ENV=development pnpm install --frozen-lockfile &&
+      pnpm --filter @pokertop/shared build &&
+      pnpm --filter @pokertop/api build
+    startCommand: node --enable-source-maps apps/api/dist/main.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY
+        value: "true"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: pokertop-db
+          property: connectionString
+      - key: AUTH_JWT_SECRET
+        generateValue: true
+      - key: WEB_ORIGIN
+        value: https://pokertop-pink.vercel.app
+      - key: PUBLIC_WEB_URL
+        value: https://pokertop-pink.vercel.app
+      # Optional: real email for password reset (e.g. smtps://user:pass@smtp.provider.com:465).
+      - key: SMTP_URL
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+
+databases:
+  - name: pokertop-db
+    plan: free
+    region: oregon
+    databaseName: pokertop
+    user: pokertop

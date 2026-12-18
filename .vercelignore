@@ -1,0 +1,12 @@
+node_modules
+**/node_modules
+**/dist
+**/.next
+**/*.tsbuildinfo
+.playwright-mcp
+.vercel
+.env
+**/.env
+**/.env.local
+render.yaml
+docker-compose.yml

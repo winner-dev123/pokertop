@@ -1,0 +1,81 @@
+"use client";
+import { useGLTF } from "@react-three/drei";
+import { useFrame } from "@react-three/fiber";
+import { useMemo } from "react";
+import * as THREE from "three";
+import { clone as cloneSkinned } from "three/examples/jsm/utils/SkeletonUtils.js";
+import type { AvatarAnimator } from "@/lib/avatar/animator";
+import { buildMorphMap } from "@/lib/avatar/morphNames";
+
+interface MorphBinding {
+  mesh: THREE.Mesh;
+  pairs: Array<[number, number]>;
+}
+
+interface BoneBinding {
+  bone: THREE.Object3D;
+  rest: THREE.Quaternion;
+  share: number;
+}
+
+const IDENTITY = new THREE.Quaternion();
+const q = new THREE.Quaternion();
+const part = new THREE.Quaternion();
+
+function findBone(root: THREE.Object3D, patterns: RegExp[]): THREE.Object3D | null {
+  for (const re of patterns) {
+    let found: THREE.Object3D | null = null;
+    root.traverse((o) => {
+      if (!found && (o as THREE.Bone).isBone && re.test(o.name)) found = o;
+    });
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
+ * Art-pipeline avatar: a GLB with ARKit-named morph targets and a humanoid rig
+ * (Blender → GLB). Morph names are matched case-insensitively with common
+ * exporter prefixes stripped; head/neck bones receive the tracked head rotation.
+ */
+export function GlbAvatar({ url, animator, hideHead = false }: { url: string; animator: AvatarAnimator; hideHead?: boolean }) {
+  const gltf = useGLTF(url);
+  const scene = useMemo(() => cloneSkinned(gltf.scene), [gltf.scene]);
+
+  const { morphs, bones } = useMemo(() => {
+    const morphs: MorphBinding[] = [];
+    scene.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (mesh.isMesh) {
+        mesh.castShadow = true;
+        if (mesh.morphTargetDictionary && mesh.morphTargetInfluences) {
+          const pairs = buildMorphMap(mesh.morphTargetDictionary);
+          if (pairs.length) morphs.push({ mesh, pairs });
+        }
+      }
+    });
+    const bones: BoneBinding[] = [];
+    const neck = findBone(scene, [/^(mixamorig:?)?neck$/i, /neck/i]);
+    const head = findBone(scene, [/^(mixamorig:?)?head$/i, /^head/i, /head(?!top|_end|end)/i]);
+    if (neck) bones.push({ bone: neck, rest: neck.quaternion.clone(), share: 0.35 });
+    if (head) bones.push({ bone: head, rest: head.quaternion.clone(), share: neck ? 0.65 : 1 });
+    if (hideHead && head) head.scale.setScalar(0.0001);
+    return { morphs, bones };
+  }, [scene, hideHead]);
+
+  useFrame((_, dt) => {
+    animator.update(dt, performance.now());
+    const bs = animator.bs;
+    for (const { mesh, pairs } of morphs) {
+      const inf = mesh.morphTargetInfluences!;
+      for (const [mi, ai] of pairs) inf[mi] = bs[ai]!;
+    }
+    q.set(animator.headQuat[0], animator.headQuat[1], animator.headQuat[2], animator.headQuat[3]);
+    for (const b of bones) {
+      part.slerpQuaternions(IDENTITY, q, b.share);
+      b.bone.quaternion.copy(b.rest).multiply(part);
+    }
+  });
+
+  return <primitive object={scene} />;
+}

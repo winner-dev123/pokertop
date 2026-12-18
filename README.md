@@ -1,0 +1,112 @@
+# PokerTop — Beyond the Table
+
+Immersive multiplayer 3D poker: customizable digital humans, live facial motion capture from a webcam or a paired phone, cinematic arenas, and real-money poker through Evenbeter's Seamless Wallet.
+
+> **Status: Milestone 1 (foundation).** See [What exists today](#what-exists-today). Real-money operation also requires licensing, KYC/AML, payment providers and provider certification, none of which are in place.
+
+## Quick start
+
+Requirements: Node ≥ 20, pnpm, PostgreSQL 17 (or `docker compose up -d`).
+
+```bash
+pnpm install
+pnpm --filter @pokertop/shared build
+
+# API
+cp apps/api/.env.example apps/api/.env   # set DATABASE_URL and AUTH_JWT_SECRET
+pnpm --filter @pokertop/api build
+pnpm dev:api                              # http://localhost:4000/api (migrations run on boot)
+
+# Web
+cp apps/web/.env.example apps/web/.env.local
+pnpm dev:web                              # http://localhost:3000
+```
+
+Tests:
+
+```bash
+pnpm --filter @pokertop/shared test
+TEST_DATABASE_URL=postgres://user@localhost:5432/pokertop_test pnpm --filter @pokertop/api test
+pnpm --filter @pokertop/web test
+```
+
+The API integration tests **drop and recreate the `public` schema** of `TEST_DATABASE_URL`, so point it at a dedicated, throwaway database. Without it they are skipped, with a warning.
+
+## Accounts
+
+Sign-up (`POST /api/auth/register {email, password}`) needs only an email and a password (10+ characters). The player is signed in immediately; no confirmation email is sent. A nickname is derived from the email (e.g. `ace.player@…` → `aceplayer`; there is no rename screen yet); a duplicate email returns 409. Sign-ups are rate-limited per IP.
+
+> **Before real-money play:** age and country checks were removed from sign-up. They must be enforced at the deposit / KYC step (e.g. by the payment or identity provider) before any real-money feature goes live. `date_of_birth` and `country` remain as nullable columns for that.
+
+Email is still used for **password reset** only:
+
+- **Development (no mail server):** with `SMTP_URL` unset, emails go to a **dev outbox**: the link is printed in the API log and listed at `GET /api/dev/outbox`.
+- **Real delivery:** set `SMTP_URL` (e.g. `smtps://user:pass@smtp.yourprovider.com:465`) and `MAIL_FROM` (an address on a domain you've authenticated with SPF/DKIM/DMARC, or messages will land in spam). The outbox endpoint then returns 404. Production refuses to boot without `SMTP_URL`.
+
+**Password reset:** "Forgot password?" on the sign-in page → `POST /api/auth/forgot-password` emails a link to `/reset-password?token=…` (1 h, single-use, only SHA-256 hashes stored; the response never reveals whether an email is registered; 3 emails per address per 15 minutes) → `POST /api/auth/reset-password {token, password}`. A reset signs out every existing session (each JWT carries the player's `session_epoch`, which the reset increments), marks the email as confirmed, and sends a "password was changed" notice. Suspending a player also ends their sessions immediately.
+
+## Character models (art pipeline)
+
+Players pick a character in the Character Studio. Models live in `apps/web/public/avatars/<id>.glb` and are listed in `packages/shared/src/avatar-models.ts` (only catalog ids are accepted by the API).
+
+Convert an FBX (e.g. a Meshy AI export, with its `_normal` / `_roughness` / `_metallic` / `_emission` PNGs next to it):
+
+```bash
+pnpm --filter @pokertop/asset-pipeline avatar -- --in path/to/model.fbx --out apps/web/public/avatars/my-id.glb
+# options: --triangles 40000  --height 1.70  --texture 1024  --yaw 180 (if it faces away)
+```
+
+The converter scales to the given height with feet on the floor, reduces to ~40k triangles, packs PBR maps, converts textures to WebP and applies meshopt compression (typically 0.5–1.2 MB per character). Then add an entry to `AVATAR_MODELS`.
+
+Set `rigged: true` only for models with a humanoid skeleton (they can then sit at tables and turn their heads), and `faceTracking: true` only if the mesh has ARKit-named blendshapes. Unrigged models show in the Studio and lobby; at tables the player appears with their custom avatar instead.
+
+## Back office (staff)
+
+`/admin` in the web app, backed by `/api/admin/*`. Visible only to players holding a staff role; the lobby shows a "Back office" link for them.
+
+Roles are granted **only from the server command line** (never through the web):
+
+```bash
+pnpm --filter @pokertop/api build
+pnpm --filter @pokertop/api staff grant you@example.com admin "Initial owner"
+pnpm --filter @pokertop/api staff list
+pnpm --filter @pokertop/api staff revoke someone@example.com finance "Left the team"
+```
+
+| Role | Can |
+|---|---|
+| support | Search players; view profile, wallets, transactions, responsible-gaming status, staff history; suspend / reactivate |
+| finance | View players; credit/debit balances; run the ledger check |
+| admin | Everything above, plus close accounts and read the global audit log |
+
+Rules enforced by the API (and covered by tests):
+- Every action needs a 5–500 character reason and is written to `admin_audit_log` in the same transaction. The table is append-only at the database level.
+- Balance adjustments go through the ledger as `ADJUSTMENT` entries, carry an idempotency key (a double-submit applies once), can't make a balance negative, and are capped at `ADMIN_MAX_ADJUSTMENT_MINOR` each (default 1,000,000 = 10,000.00).
+- Staff can't act on their own account. A self-excluded player's status can't be changed by staff. Closing requires a zero balance and is final.
+- Suspending or closing signs the player out everywhere. Role changes take effect on the next request.
+- `/api/health` now reports only ledger pass/fail; mismatch details are in the back office.
+
+## Repository
+
+| Path | What |
+|---|---|
+| `packages/shared` | Contracts shared by client and server: money, blendshapes, binary animation protocol, One Euro filter, avatar schema, arenas |
+| `apps/api` | NestJS API: wallet + ledger, Evenbeter Seamless Wallet + session launch, auth, avatars, rooms, realtime relay, mobile pairing |
+| `apps/web` | Next.js + React Three Fiber client: lobby, character studio, 3D table, face tracking, mobile capture page |
+| `docs/ARCHITECTURE.md` | Boundaries, money invariants, realtime protocol, privacy |
+| `docs/EVENBETER.md` | Integration status and the questions to resolve with Evenbeter |
+
+## What exists today
+
+| Area | Status |
+|---|---|
+| Accounts | Email + password signup with immediate sign-in, login, password reset by email (signs out other sessions). Age/country checks still to be added at the deposit/KYC step. Dev guest login is off in production |
+| Wallet + ledger | Evenbeter Seamless Wallet callbacks (signatures, idempotency, rollback rules), append-only ledger, scheduled reconciliation |
+| Responsible gaming | Rolling stake limits (tighten now, loosen after 24 h), cool-off/self-exclusion; payouts never blocked |
+| Evenbeter session launch | Implemented; signature canonicalization and response shape **unconfirmed** (see `docs/EVENBETER.md`) |
+| 3D client | Lobby, character studio, sandbox table (Manhattan Penthouse, The Underground, fallback for other arenas), 5 camera modes, quality settings |
+| Face capture | On-device MediaPipe tracking, One Euro smoothing, calibration, phone pairing by QR. **Not yet tested with a real camera/phone** |
+| Avatars | Procedural stand-in only. Realistic digital humans need licensed GLB assets with ARKit blendshapes |
+| Poker gameplay in 3D | Sandbox only: action buttons are disabled until Evenbeter provides a table-state API. Real play opens the Evenbeter client |
+| Back office | Staff roles (CLI-granted), player search/detail, suspend/reactivate/close, audited idempotent balance adjustments, global audit log, ledger check |
+| Not started | Payments (deposit/withdrawal), KYC, staff two-factor sign-in, tournaments, friends, rankings, chat/voice, notifications, Redis for multi-instance |
